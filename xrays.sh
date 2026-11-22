@@ -712,8 +712,14 @@ function write_config() {
     {
       "protocol": "freedom",
       "tag": "direct",
-      "sockopt": {
-        "domainStrategy": "UseIPv4v6"
+      "settings": {},
+      "streamSettings": {
+        "sockopt": {
+          "domainStrategy": "UseIPv4v6",
+          "tcpFastOpen": 1,
+          "tcpKeepAliveInterval": 30,
+          "tcpUserTimeout": 10000
+        }
       }
     }
   ]

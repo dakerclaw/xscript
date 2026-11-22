@@ -90,6 +90,9 @@
             "01234567",
             "0123456789abcdef"
           ]
+        },
+        "sockopt": {
+          "tcpFastOpen": 256
         }
       },
       "sniffing": {
@@ -106,8 +109,14 @@
     {
       "tag": "direct",
       "protocol": "freedom",
-      "sockopt": {
-        "domainStrategy": "UseIPv4v6"
+      "settings": {},
+      "streamSettings": {
+        "sockopt": {
+          "domainStrategy": "UseIPv4v6",
+          "tcpFastOpen": 1,
+          "tcpKeepAliveInterval": 30,
+          "tcpUserTimeout": 10000
+        }
       }
     },
     {
