@@ -48,6 +48,7 @@ OS=''
 OS_VERSION=''
 TARGET=''
 PORT='443'
+PORT6=''
 UUID_RAW=''
 UUID=''
 PRIVATE_KEY=''
@@ -56,6 +57,7 @@ SHORT_IDS=()
 IPV6_HOST=''
 PREVIOUS_INSTALL='n'
 PREV_LISTEN=''
+EXTRA_INBOUNDS='[]'
 KEYS_REGENERATED='n'
 INSTALLER_TMP=''
 
@@ -260,6 +262,27 @@ function ask_port() {
     ok "监听端口: ${PORT}"
 }
 
+# 检测到 IPv6 时才询问 IPv6 端口。
+# NAT 服务器常见做法: IPv4 用映射端口, IPv6 保持 443, 两者分别监听。
+function ask_port6() {
+    local input=''
+
+    while true; do
+        input="$(ask "请输入 IPv6 监听端口 [443]: " '443')"
+        if [[ "${input}" =~ ^[0-9]+$ ]] && ((input >= 1 && input <= 65535)); then
+            PORT6="${input}"
+            break
+        fi
+        err '端口必须是 1-65535 之间的整数，请重新输入'
+    done
+
+    if [[ "${PORT6}" == "${PORT}" ]]; then
+        info "IPv6 与 IPv4 端口相同 (${PORT})，将使用双栈监听 ::"
+    else
+        info "IPv4 端口 ${PORT}，IPv6 端口 ${PORT6}，将分别监听"
+    fi
+}
+
 function ask_uuid() {
     UUID_RAW="$(ask '请输入 UUID（可填任意字符串，留空自动生成）: ' '')"
     if [[ -n "${UUID_RAW}" ]]; then
@@ -388,6 +411,19 @@ function load_previous_install() {
     PRIVATE_KEY="${private_key}"
     PREV_LISTEN="${listen_raw}"
 
+    # 其余入站 (例如 NAT 机上的 IPv4 映射端口) 原样保留, 重写配置时再合并回去
+    EXTRA_INBOUNDS="$(jq -c '
+        (.inbounds // []) as $all
+        | ([ $all | to_entries[]
+             | select(.value
+                 | ((.protocol // "") == "vless")
+                   and ((.streamSettings.security // "") == "reality")
+                   and ((.settings.clients[0].flow // "") == "xtls-rprx-vision")) ]
+           | .[0].key) as $primary
+        | [ $all | to_entries[] | select(.key != $primary) | .value ]
+    ' "${CONFIG_PATH}" 2>/dev/null || printf '[]')"
+    [[ -n "${EXTRA_INBOUNDS}" ]] || EXTRA_INBOUNDS='[]'
+
     SHORT_IDS=()
     if [[ -n "${short_raw}" ]]; then
         IFS=',' read -r -a SHORT_IDS <<<"${short_raw}"
@@ -406,6 +442,10 @@ function show_previous_install() {
     printf '  UUID   : %s\n' "${UUID}" >&2
     printf '  shortId: %s\n' "${SHORT_IDS[*]}" >&2
     printf '  监听   : %s（沿用，不修改）\n' "${PREV_LISTEN:-自动检测}" >&2
+    if [[ "${EXTRA_INBOUNDS}" != '[]' ]]; then
+        printf '  其它入站: %s 个（原样保留）\n' \
+            "$(printf '%s' "${EXTRA_INBOUNDS}" | jq 'length' 2>/dev/null || echo '?')" >&2
+    fi
     printf '  密钥   : 沿用原 REALITY 密钥\n' >&2
 }
 
@@ -664,36 +704,19 @@ function short_ids_json() {
     printf '[%s]' "${output}"
 }
 
-function write_config() {
-    local short_json=''
-    local listen='0.0.0.0'
+# 生成单个 VLESS + Vision + REALITY 入站 JSON
+# 参数: tag listen port short_json
+function render_inbound() {
+    local tag="$1"
+    local listen="$2"
+    local port="$3"
+    local short_json="$4"
 
-    if [[ "${PREVIOUS_INSTALL}" == 'y' && -n "${PREV_LISTEN}" ]]; then
-        # 重跑时沿用原有监听地址, 不因本次 IPv6 检测结果而改变
-        # (原配置可能是 :: 双栈, 若某次检测失败会被误改成仅 IPv4)
-        listen="${PREV_LISTEN}"
-    elif [[ -n "${IPV6_HOST}" ]]; then
-        # 全新安装: 检测到公网 IPv6 时用 :: 监听, 同时接收 IPv4 与 IPv6
-        listen='::'
-    fi
-
-    short_json="$(short_ids_json)"
-    mkdir -p "${CONFIG_DIR}" || die '无法创建配置目录'
-
-    if [[ -f "${CONFIG_PATH}" ]]; then
-        cp -f "${CONFIG_PATH}" "${CONFIG_PATH}.bak.$(date +%Y%m%d%H%M%S)" 2>/dev/null || true
-    fi
-
-    cat >"${CONFIG_PATH}" <<EOF
-{
-  "log": {
-    "loglevel": "warning"
-  },
-  "inbounds": [
+    cat <<EOF
     {
-      "tag": "vless-reality-vision",
+      "tag": "${tag}",
       "listen": "${listen}",
-      "port": ${PORT},
+      "port": ${port},
       "protocol": "vless",
       "settings": {
         "clients": [
@@ -719,6 +742,42 @@ function write_config() {
         }
       }
     }
+EOF
+}
+
+function write_config() {
+    local short_json=''
+    local inbounds=''
+
+    short_json="$(short_ids_json)"
+    mkdir -p "${CONFIG_DIR}" || die '无法创建配置目录'
+
+    if [[ -f "${CONFIG_PATH}" ]]; then
+        cp -f "${CONFIG_PATH}" "${CONFIG_PATH}.bak.$(date +%Y%m%d%H%M%S)" 2>/dev/null || true
+    fi
+
+    if [[ "${PREVIOUS_INSTALL}" == 'y' && -n "${PREV_LISTEN}" ]]; then
+        # 重跑时沿用原有监听地址, 不因本次 IPv6 检测结果而改变
+        # (原配置可能是 :: 双栈, 若某次检测失败会被误改成仅 IPv4)
+        inbounds="$(render_inbound 'vless-reality-vision' "${PREV_LISTEN}" "${PORT}" "${short_json}")"
+    elif [[ -n "${IPV6_HOST}" && -n "${PORT6}" && "${PORT6}" != "${PORT}" ]]; then
+        # 双栈且端口不同: IPv4 与 IPv6 分别监听 (NAT 服务器常见)
+        inbounds="$(render_inbound 'vless-reality-vision' '0.0.0.0' "${PORT}" "${short_json}"),
+$(render_inbound 'vless-reality-vision-ipv6' '::' "${PORT6}" "${short_json}")"
+    elif [[ -n "${IPV6_HOST}" ]]; then
+        # 有 IPv6 且端口相同: 一个 :: 入站同时接收 IPv4 与 IPv6
+        inbounds="$(render_inbound 'vless-reality-vision' '::' "${PORT}" "${short_json}")"
+    else
+        inbounds="$(render_inbound 'vless-reality-vision' '0.0.0.0' "${PORT}" "${short_json}")"
+    fi
+
+    cat >"${CONFIG_PATH}" <<EOF
+{
+  "log": {
+    "loglevel": "warning"
+  },
+  "inbounds": [
+${inbounds}
   ],
   "outbounds": [
     {
@@ -737,6 +796,19 @@ function write_config() {
   ]
 }
 EOF
+
+    # 重跑: 把原有的其它入站合并回去 (例如 NAT 机上的 IPv4 映射端口)
+    if [[ "${PREVIOUS_INSTALL}" == 'y' && "${EXTRA_INBOUNDS}" != '[]' ]]; then
+        local tmp="${CONFIG_PATH}.tmp.$$"
+        if jq --argjson extra "${EXTRA_INBOUNDS}" '.inbounds += $extra' \
+            "${CONFIG_PATH}" >"${tmp}" 2>/dev/null; then
+            mv -f "${tmp}" "${CONFIG_PATH}"
+            info "已保留原有的其它入站 $(printf '%s' "${EXTRA_INBOUNDS}" | jq 'length') 个"
+        else
+            rm -f "${tmp}"
+            warn '合并原有入站失败，已保持重写后的配置'
+        fi
+    fi
 
     chmod 644 "${CONFIG_PATH}"
     ok "Xray 配置已写入: ${CONFIG_PATH}"
@@ -822,14 +894,8 @@ function get_public_host_v6() {
 function detect_ipv6() {
     IPV6_HOST="$(get_public_host_v6)"
 
-    # 重跑已有安装时, 监听地址以原配置为准, 不被本次检测覆盖
-    if [[ "${PREVIOUS_INSTALL}" == 'y' && -n "${PREV_LISTEN}" ]]; then
-        info "已有安装，沿用原监听地址 ${PREV_LISTEN}（不因本次检测而修改）"
-        return 0
-    fi
-
     if [[ -n "${IPV6_HOST}" ]]; then
-        ok "检测到公网 IPv6: ${IPV6_HOST}，入站将使用双栈监听"
+        ok "检测到公网 IPv6: ${IPV6_HOST}"
     else
         info '未检测到公网 IPv6，仅使用 IPv4'
     fi
@@ -847,6 +913,7 @@ function bracket_host() {
 
 function build_share_link() {
     local host="$1"
+    local port="${2:-${PORT}}"
     local short_id=''
     local id=''
 
@@ -858,7 +925,7 @@ function build_share_link() {
     done
 
     printf 'vless://%s@%s:%s?type=raw&security=reality&sni=%s&pbk=%s&sid=%s&spx=%%2F&fp=chrome&flow=xtls-rprx-vision#VLESS-Reality-Vision' \
-        "${UUID}" "${host}" "${PORT}" "${TARGET}" "${PUBLIC_KEY}" "${short_id}"
+        "${UUID}" "${host}" "${port}" "${TARGET}" "${PUBLIC_KEY}" "${short_id}"
 }
 
 function show_result() {
@@ -866,25 +933,28 @@ function show_result() {
     local host6=''
     local link4=''
     local link6=''
+    local port6=''
 
     host4="$(get_public_host)"
     host6="${IPV6_HOST}"
+    port6="${PORT6:-${PORT}}"
 
     # 没有 IPv4 时不要在链接里留下占位地址，优先使用 IPv6
     [[ "${host4}" == 'YOUR_SERVER_IP' && -n "${host6}" ]] && host4=''
 
-    [[ -n "${host4}" ]] && link4="$(build_share_link "$(bracket_host "${host4}")")"
-    [[ -n "${host6}" ]] && link6="$(build_share_link "$(bracket_host "${host6}")")"
+    [[ -n "${host4}" ]] && link4="$(build_share_link "$(bracket_host "${host4}")" "${PORT}")"
+    [[ -n "${host6}" ]] && link6="$(build_share_link "$(bracket_host "${host6}")" "${port6}")"
 
     if [[ -z "${link4}" && -z "${link6}" ]]; then
         host4='YOUR_SERVER_IP'
-        link4="$(build_share_link "${host4}")"
+        link4="$(build_share_link "${host4}" "${PORT}")"
     fi
 
     cat >"${SHARE_PATH}" <<EOF
 address_ipv4: ${host4}
 address_ipv6: ${host6}
 port        : ${PORT}
+port_ipv6   : ${port6}
 protocol    : vless
 uuid        : ${UUID}
 flow        : xtls-rprx-vision
@@ -904,6 +974,9 @@ EOF
     printf '地址(IPv4)  : %s\n' "${host4:-无}"
     printf '地址(IPv6)  : %s\n' "${host6:-无}"
     printf '端口        : %s\n' "${PORT}"
+    if [[ -n "${host6}" && "${port6}" != "${PORT}" ]]; then
+        printf '端口(IPv6)  : %s\n' "${port6}"
+    fi
     printf '协议        : VLESS\n'
     printf 'UUID        : %s\n' "${UUID}"
     printf '流控        : xtls-rprx-vision\n'
@@ -946,19 +1019,22 @@ function main() {
 
     install_dependencies
 
+    # 先探测 IPv6: 存在时交互安装会额外询问 IPv6 端口
+    detect_ipv6
+
     if load_previous_install; then
         show_previous_install
     else
         info '未检测到可复用的旧安装，进入手动配置'
         ask_target
         ask_port
+        [[ -n "${IPV6_HOST}" ]] && ask_port6
         ask_uuid
         ask_short_ids
     fi
 
     install_xray
     enable_bbr
-    detect_ipv6
 
     if [[ "${PREVIOUS_INSTALL}" == 'y' ]]; then
         load_previous_keys

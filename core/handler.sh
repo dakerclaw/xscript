@@ -790,6 +790,7 @@ function handler_script_config() {
     local XRAY_RULES_CN="${CONFIG_DATA['block-cn'],,}"
     local XRAY_RULES_AD="${CONFIG_DATA['block-ad'],,}"
     local XRAY_PORT="${CONFIG_DATA['port']:-443}"
+    local XRAY_PORT6="${CONFIG_DATA['port6']:-}"
     local XRAY_UUID=''
     local FALLBACK_UUID=''
     local XHTTP_PATH=''
@@ -825,6 +826,7 @@ function handler_script_config() {
     SCRIPT_CONFIG="$(printf '%s' "${SCRIPT_CONFIG}" | jq \
         --arg tag "${CONFIG_TAG}" \
         --argjson port "${XRAY_PORT}" \
+        --arg port6 "${XRAY_PORT6}" \
         --arg rules "${XRAY_RULES_STATUS}" \
         --arg bt "${XRAY_RULES_BT}" \
         --arg cn "${XRAY_RULES_CN}" \
@@ -844,6 +846,7 @@ function handler_script_config() {
         })
         | .xray.tag = $tag
         | .xray.port = $port
+        | (if $port6 == "" then del(.xray.port6) else .xray.port6 = ($port6 | tonumber) end)
         | .xray.uuid = $uuid
         | (if ($tag | ascii_downcase) == "fallback" or ($tag | ascii_downcase) == "sni"
            then .xray.fallback = $fallback else . end)
@@ -924,6 +927,7 @@ function xray_socket_inbounds() {
 function handler_xray_config() {
     local CONFIG_TAG=''
     local XRAY_PORT=''
+    local XRAY_PORT6=''
     local XRAY_RULES_STATUS='0'
     local XRAY_RULES_BT='0'
     local XRAY_RULES_CN='0'
@@ -941,6 +945,7 @@ function handler_xray_config() {
 
     CONFIG_TAG="$(cfg 'xray.tag')"
     XRAY_PORT="$(cfg 'xray.port' '443')"
+    XRAY_PORT6="$(cfg 'xray.port6')"
     XRAY_RULES_STATUS="$(cfg 'xray.rules.reset' '0')"
     XRAY_RULES_BT="$(cfg 'xray.rules.bt' '0')"
     XRAY_RULES_CN="$(cfg 'xray.rules.cn' '0')"
@@ -1056,6 +1061,26 @@ function handler_xray_config() {
         fi
     fi
 
+    # IPv6 端口:
+    #   与 IPv4 相同 -> 主入站改为 :: 双栈
+    #   与 IPv4 不同 -> 追加一个 :: 监听的入站副本
+    if [[ -n "${XRAY_PORT6}" && "${XRAY_PORT6}" != 'null' ]]; then
+        XRAY_CONFIG="$(printf '%s' "${XRAY_CONFIG}" | jq --argjson port6 "${XRAY_PORT6}" --argjson port "${XRAY_PORT}" '
+            ([ (.inbounds // [])[]
+               | select((.protocol // "") == "vless")
+               | select(((.listen // "") | startswith("/")) | not) ] | .[0]) as $base
+            | if $base == null then .
+              elif $port6 == $port then
+                .inbounds |= map(if .tag == $base.tag then .listen = "::" else . end)
+              else
+                .inbounds += [ ($base | .tag = "\(.tag)-ipv6" | .listen = "::" | .port = $port6) ]
+              end
+        ')" || _error "failed to apply ipv6 port"
+
+        i18n_fill title "${CUR_FILE}.xray.ipv6_port_added"
+        _info "${title}: ::${XRAY_PORT6}"
+    fi
+
     mkdir -p "$(dirname "${XRAY_CONFIG_PATH}")" || _error "failed to create xray config dir"
     printf '%s\n' "${XRAY_CONFIG}" >"${XRAY_CONFIG_PATH}" || _error "failed to write xray config"
 
@@ -1088,6 +1113,11 @@ function handler_read_xray_config() {
     fi
 
     exec_read 'port'
+
+    # 检测到公网 IPv6 时, 允许为 IPv6 单独设置端口 (NAT 机常见: IPv4 用映射端口, IPv6 保持 443)
+    if has_public_ipv6; then
+        exec_read 'port6'
+    fi
 
     case "${CONFIG_TAG,,}" in
     vision | xhttp | fallback | sni) exec_read 'uuid' ;;
@@ -1759,6 +1789,23 @@ function handler_restart() {
 
 function handler_share() {
     bash "${SHARE_PATH}"
+}
+
+# =============================================================================
+# 函数名称: has_public_ipv6
+# 功能描述: 判断本机是否有可用的公网 IPv6 地址 (纯本地检查, 不联网)。
+#           排除回环、链路本地与 ULA。
+# =============================================================================
+function has_public_ipv6() {
+    local addr=''
+
+    addr="$(ip -6 addr show scope global 2>/dev/null |
+        awk '/inet6/ {print $2}' | cut -d/ -f1 | head -n 1)"
+    [[ -n "${addr}" ]] || return 1
+    case "${addr}" in
+    ::1 | fe80* | fc* | fd*) return 1 ;;
+    esac
+    return 0
 }
 
 # =============================================================================

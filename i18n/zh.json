@@ -179,7 +179,8 @@
     },
     "xray": {
       "config_update": "正在更新 Xray 配置",
-      "socket_kept": "检测到 unix socket 监听，已保留其监听设置"
+      "socket_kept": "检测到 unix socket 监听，已保留其监听设置",
+      "ipv6_port_added": "已应用 IPv6 监听端口"
     },
     "warp": {
       "status": "WARP PROXY 没有开启，无法添加 WARP 分流"
@@ -239,6 +240,7 @@
     "block_cn": "是否开启国内 ip 屏蔽 [Y/n] ",
     "block_ad": "是否开启广告屏蔽 [Y/n] ",
     "port": "请输入 port (端口范围是 1-65535 ，默认: 443): ",
+    "port6": "请输入 IPv6 监听端口 (端口范围是 1-65535 ，默认: 443，留空则与 IPv4 共用): ",
     "uuid": "请输入 UUID (支持自定义字符串，默认自动生成): ",
     "fallback": "请输入 Fallback UUID (支持自定义字符串，默认自动生成): ",
     "target": "请输入目标域名 target (默认随机选择): ",

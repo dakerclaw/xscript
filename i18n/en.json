@@ -180,7 +180,8 @@
     },
     "xray": {
       "config_update": "Updating Xray configuration",
-      "socket_kept": "Detected unix socket listener, kept its settings"
+      "socket_kept": "Detected unix socket listener, kept its settings",
+      "ipv6_port_added": "Applied the IPv6 listen port"
     },
     "warp": {
       "status": "WARP PROXY is disabled, unable to add WARP routing"
@@ -240,6 +241,7 @@
     "block_cn": "Enable China IP blocking [Y/n] ?",
     "block_ad": "Enable ad blocking [Y/n] ?",
     "port": "Enter port (range: 1-65535, default: 443): ",
+    "port6": "Enter IPv6 listen port (range: 1-65535, default: 443, empty = share IPv4 port): ",
     "uuid": "Enter UUID (custom string supported, default auto-generated): ",
     "fallback": "Enter Fallback UUID (custom string supported, default auto-generated): ",
     "target": "Enter target domain (default random): ",

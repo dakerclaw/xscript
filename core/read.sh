@@ -29,6 +29,7 @@ declare -A param_map=(
     ["--block-cn"]="config,block_cn"
     ["--block-ad"]="config,block_ad"
     ["--port"]="config,port"
+    ["--port6"]="config,port6"
     ["--uuid"]="config,uuid"
     ["--fallback"]="config,fallback"
     ["--target"]="config,target"
