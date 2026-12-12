@@ -241,7 +241,9 @@ function build_share_link() {
 function build_ipv6_share_link() {
     local host=''
     local saved=''
+    local saved_port=''
     local link=''
+    local port6=''
 
     host="${CLIENT_CONFIG[remote_host_v6]}"
     [[ -n "${host}" ]] || return 0
@@ -250,10 +252,21 @@ function build_ipv6_share_link() {
         host="[${host}]"
     fi
 
+    # IPv6 可能单独占用端口 (NAT 机: IPv4 映射端口 / IPv6 直连), 以实际入站为准
+    port6="$(printf '%s' "${XRAY_CONFIG}" | jq -r '
+        [ .inbounds[]?
+          | select((.listen // "") | contains(":"))
+          | select((.listen // "") | startswith("/") | not)
+          | select(.port != null)
+          | .port ] | (.[0] // empty)' 2>/dev/null | tr -d '\r')"
+    saved_port="${CLIENT_CONFIG[port]}"
+    [[ -n "${port6}" ]] && CLIENT_CONFIG[port]="${port6}"
+
     saved="${SHARE_LINK}"
     build_share_link "${host}"
     link="${SHARE_LINK}"
     SHARE_LINK="${saved}"
+    CLIENT_CONFIG[port]="${saved_port}"
 
     printf '%s' "${link}"
 }
