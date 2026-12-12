@@ -933,27 +933,49 @@ function show_result() {
     local host6=''
     local link4=''
     local link6=''
+    local port4=''
     local port6=''
 
     host4="$(get_public_host)"
     host6="${IPV6_HOST}"
-    port6="${PORT6:-${PORT}}"
+
+    # 端口以实际写入的配置为准, 不能依赖变量:
+    # 主入站可能是 IPv6:443, 而 IPv4 映射端口 10401 作为额外入站存在
+    if cmd_exists 'jq' && [[ -f "${CONFIG_PATH}" ]]; then
+        port4="$(jq -r '
+            [ .inbounds[]? | select((.protocol // "") == "vless")
+              | select(.port != null)
+              | select((.listen // "") | startswith("/") | not)
+              | select(((.listen // "") | contains(":")) | not) ]
+            | (.[0].port // empty)' "${CONFIG_PATH}" 2>/dev/null)"
+        port6="$(jq -r '
+            [ .inbounds[]? | select((.protocol // "") == "vless")
+              | select(.port != null)
+              | select((.listen // "") | startswith("/") | not)
+              | select((.listen // "") | contains(":")) ]
+            | (.[0].port // empty)' "${CONFIG_PATH}" 2>/dev/null)"
+    fi
+    # 单个 :: 双栈入站同时服务 IPv4 与 IPv6
+    [[ -n "${port4}" ]] || port4="${port6}"
+    [[ -n "${port6}" ]] || port6="${port4}"
+    port4="${port4:-${PORT}}"
+    port6="${port6:-${PORT6:-${PORT}}}"
 
     # 没有 IPv4 时不要在链接里留下占位地址，优先使用 IPv6
     [[ "${host4}" == 'YOUR_SERVER_IP' && -n "${host6}" ]] && host4=''
 
-    [[ -n "${host4}" ]] && link4="$(build_share_link "$(bracket_host "${host4}")" "${PORT}")"
+    [[ -n "${host4}" ]] && link4="$(build_share_link "$(bracket_host "${host4}")" "${port4}")"
     [[ -n "${host6}" ]] && link6="$(build_share_link "$(bracket_host "${host6}")" "${port6}")"
 
     if [[ -z "${link4}" && -z "${link6}" ]]; then
         host4='YOUR_SERVER_IP'
-        link4="$(build_share_link "${host4}" "${PORT}")"
+        link4="$(build_share_link "${host4}" "${port4}")"
     fi
 
     cat >"${SHARE_PATH}" <<EOF
 address_ipv4: ${host4}
 address_ipv6: ${host6}
-port        : ${PORT}
+port        : ${port4}
 port_ipv6   : ${port6}
 protocol    : vless
 uuid        : ${UUID}
@@ -973,8 +995,8 @@ EOF
     echo '==================== 安装完成 ===================='
     printf '地址(IPv4)  : %s\n' "${host4:-无}"
     printf '地址(IPv6)  : %s\n' "${host6:-无}"
-    printf '端口        : %s\n' "${PORT}"
-    if [[ -n "${host6}" && "${port6}" != "${PORT}" ]]; then
+    printf '端口        : %s\n' "${port4}"
+    if [[ -n "${host6}" && "${port6}" != "${port4}" ]]; then
         printf '端口(IPv6)  : %s\n' "${port6}"
     fi
     printf '协议        : VLESS\n'
