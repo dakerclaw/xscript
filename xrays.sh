@@ -55,6 +55,7 @@ PUBLIC_KEY=''
 SHORT_IDS=()
 IPV6_HOST=''
 PREVIOUS_INSTALL='n'
+PREV_LISTEN=''
 KEYS_REGENERATED='n'
 INSTALLER_TMP=''
 
@@ -335,6 +336,7 @@ function load_previous_install() {
     local server_name=''
     local private_key=''
     local short_raw=''
+    local listen_raw=''
 
     [[ -f "${CONFIG_PATH}" ]] || return 1
     cmd_exists 'jq' || return 1
@@ -350,19 +352,21 @@ function load_previous_install() {
             (.streamSettings.realitySettings.target // ""),
             ((.streamSettings.realitySettings.serverNames // [])[0] // ""),
             (.streamSettings.realitySettings.privateKey // ""),
-            ((.streamSettings.realitySettings.shortIds // []) | map(tostring) | join(","))
+            ((.streamSettings.realitySettings.shortIds // []) | map(tostring) | join(",")),
+            (.listen // "")
           ]
         | join("\u001f")
     ' "${CONFIG_PATH}" 2>/dev/null | head -1)"
 
     [[ -n "${line}" ]] || return 1
-    IFS=$'\x1f' read -r port uuid target server_name private_key short_raw <<<"${line}"
+    IFS=$'\x1f' read -r port uuid target server_name private_key short_raw listen_raw <<<"${line}"
 
     port="$(trim "${port}")"
     uuid="$(trim "${uuid}")"
     target="$(trim "${target}")"
     server_name="$(trim "${server_name}")"
     private_key="$(trim "${private_key}")"
+    listen_raw="$(trim "${listen_raw}")"
 
     [[ "${port}" =~ ^[0-9]+$ ]] && ((port >= 1 && port <= 65535)) || return 1
     [[ "${uuid}" =~ ${UUID_REGEX} ]] || return 1
@@ -382,6 +386,7 @@ function load_previous_install() {
     UUID="${uuid}"
     TARGET="${server_name}"
     PRIVATE_KEY="${private_key}"
+    PREV_LISTEN="${listen_raw}"
 
     SHORT_IDS=()
     if [[ -n "${short_raw}" ]]; then
@@ -400,6 +405,7 @@ function show_previous_install() {
     printf '  SNI    : %s\n' "${TARGET}" >&2
     printf '  UUID   : %s\n' "${UUID}" >&2
     printf '  shortId: %s\n' "${SHORT_IDS[*]}" >&2
+    printf '  监听   : %s（沿用，不修改）\n' "${PREV_LISTEN:-自动检测}" >&2
     printf '  密钥   : 沿用原 REALITY 密钥\n' >&2
 }
 
@@ -662,8 +668,14 @@ function write_config() {
     local short_json=''
     local listen='0.0.0.0'
 
-    # 检测到公网 IPv6 时改用 :: 监听，同时接收 IPv4 与 IPv6
-    [[ -n "${IPV6_HOST}" ]] && listen='::'
+    if [[ "${PREVIOUS_INSTALL}" == 'y' && -n "${PREV_LISTEN}" ]]; then
+        # 重跑时沿用原有监听地址, 不因本次 IPv6 检测结果而改变
+        # (原配置可能是 :: 双栈, 若某次检测失败会被误改成仅 IPv4)
+        listen="${PREV_LISTEN}"
+    elif [[ -n "${IPV6_HOST}" ]]; then
+        # 全新安装: 检测到公网 IPv6 时用 :: 监听, 同时接收 IPv4 与 IPv6
+        listen='::'
+    fi
 
     short_json="$(short_ids_json)"
     mkdir -p "${CONFIG_DIR}" || die '无法创建配置目录'
@@ -809,6 +821,12 @@ function get_public_host_v6() {
 
 function detect_ipv6() {
     IPV6_HOST="$(get_public_host_v6)"
+
+    # 重跑已有安装时, 监听地址以原配置为准, 不被本次检测覆盖
+    if [[ "${PREVIOUS_INSTALL}" == 'y' && -n "${PREV_LISTEN}" ]]; then
+        info "已有安装，沿用原监听地址 ${PREV_LISTEN}（不因本次检测而修改）"
+        return 0
+    fi
 
     if [[ -n "${IPV6_HOST}" ]]; then
         ok "检测到公网 IPv6: ${IPV6_HOST}，入站将使用双栈监听"
