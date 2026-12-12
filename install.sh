@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # =============================================================================
 # 脚本名称: install.sh
-# 功能描述: xrayscript 项目的安装引导脚本。
+# 功能描述: xscript 项目的安装引导脚本。
 #           负责检查/安装系统依赖、下载项目文件、解析命令行参数、
 #           初始化配置、设置语言并启动主菜单。
 # 依赖: bash, curl, wget, git, jq, sed, awk, grep
@@ -27,7 +27,7 @@ readonly CUR_DIR="$(cd -P -- "$(dirname -- "$0")" && pwd -P)"
 readonly CUR_FILE="$(basename -- "${BASH_SOURCE[0]:-$0}")"
 
 # 配置文件目录
-readonly SCRIPT_CONFIG_DIR="${HOME}/.xrayscript"
+readonly SCRIPT_CONFIG_DIR="${HOME}/.xscript"
 readonly SCRIPT_CONFIG_PATH="${SCRIPT_CONFIG_DIR}/config.json"
 
 # --- 全局变量声明 ---
@@ -53,7 +53,7 @@ declare SCRIPT_CONFIG=''
 declare LANG_PARAM=''
 declare FORCE_CHECK_DEPS=0
 declare -a ORIG_ARGS=("$@") # 更新后重启自身时保留原始参数 (如 --vision / --lang=zh)
-readonly GITHUB_REPO='dakerclaw/xrayscript'
+readonly GITHUB_REPO='dakerclaw/xscript'
 readonly GITHUB_BRANCH='main'
 
 # =============================================================================
@@ -262,7 +262,7 @@ function download_files() {
     mkdir -p "${target_dir}"
     echo -e "${GREEN}[${I18N_DATA['download']}]${NC} ${api_url}"
 
-    tmp_tar="$(mktemp "${TMPDIR:-/tmp}/xrayscript-tarball.XXXXXX")" || _error "failed to create temp file"
+    tmp_tar="$(mktemp "${TMPDIR:-/tmp}/xscript-tarball.XXXXXX")" || _error "failed to create temp file"
     if ! final_url="$(curl -fsSL --retry 3 -o "${tmp_tar}" -w '%{url_effective}' "${api_url}")"; then
         rm -f "${tmp_tar}"
         _error "${I18N_DATA['failed']}: ${api_url}"
@@ -345,7 +345,7 @@ function check_version() {
     case "${is_update,,}" in
     y | yes)
         cd "${HOME}" || true
-        temp_dir="${SCRIPT_CONFIG_DIR}/xrayscript-temp"
+        temp_dir="${SCRIPT_CONFIG_DIR}/xscript-temp"
         rm -rf "${temp_dir}"
         mkdir -vp "${temp_dir}"
         download_files "${temp_dir}"
@@ -417,7 +417,7 @@ function main() {
     elif [[ -n "${script_path}" ]]; then
         PROJECT_ROOT="${script_path}"
     else
-        PROJECT_ROOT='/usr/local/xrayscript'
+        PROJECT_ROOT='/usr/local/xscript'
         jq --arg path "${PROJECT_ROOT}" '.path = $path' "${SCRIPT_CONFIG_PATH}" >"${SCRIPT_CONFIG_PATH}.tmp" &&
             mv -f "${SCRIPT_CONFIG_PATH}.tmp" "${SCRIPT_CONFIG_PATH}"
     fi

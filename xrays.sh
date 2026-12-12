@@ -470,12 +470,12 @@ function sysctl_set() {
 # 的常见原因。放开上限到 16MB 后 tcp_rmem/tcp_wmem 的大值才能真正生效。
 # 与 BBR 解耦：即使内核不支持 BBR，缓冲区调优依然有效。
 function tune_buffers() {
-    local conf='/etc/sysctl.d/99-xrayscript-tcp.conf'
+    local conf='/etc/sysctl.d/99-xscript-tcp.conf'
     local key=''
     local value=''
 
     cat >"${conf}" <<'EOF'
-# Managed by xrayscript: TCP buffer tuning for high-latency proxy links
+# Managed by xscript: TCP buffer tuning for high-latency proxy links
 # 高延迟链路(如 CN->US, RTT 约 200ms)需要更大窗口才能跑满带宽
 
 # 缓冲区上限: 默认 208KB -> 16MB
@@ -515,7 +515,7 @@ EOF
 }
 
 function enable_bbr() {
-    local conf='/etc/sysctl.d/99-xrayscript-bbr.conf'
+    local conf='/etc/sysctl.d/99-xscript-bbr.conf'
     local available='/proc/sys/net/ipv4/tcp_available_congestion_control'
     local current=''
 
@@ -532,7 +532,7 @@ function enable_bbr() {
     fi
 
     cat >"${conf}" <<'EOF'
-# Managed by xrayscript: TCP BBR congestion control
+# Managed by xscript: TCP BBR congestion control
 net.core.default_qdisc = fq
 net.ipv4.tcp_congestion_control = bbr
 EOF
@@ -607,7 +607,7 @@ function generate_keys() {
 function read_saved_public_key() {
     local key=''
     local saved_private=''
-    local old_config="${HOME}/.xrayscript/config.json"
+    local old_config="${HOME}/.xscript/config.json"
 
     if [[ -f "${SHARE_PATH}" ]]; then
         key="$(sed -n 's/^publicKey *: *//p' "${SHARE_PATH}" 2>/dev/null | head -1 | tr -d '[:space:]')"
@@ -619,7 +619,7 @@ function read_saved_public_key() {
         fi
     fi
 
-    # 兼容原 xrayscript 项目的配置文件，要求私钥与当前配置一致
+    # 从脚本配置文件里找回公钥, 要求私钥与当前配置一致
     if cmd_exists 'jq' && [[ -f "${old_config}" ]]; then
         key="$(jq -r --arg pk "${PRIVATE_KEY}" \
             'select((.xray.privateKey // "") == $pk) | (.xray.publicKey // empty)' \

@@ -22,7 +22,7 @@
       "default": "默认"
     },
     "index": {
-      "description": "xrayscript 管理脚本",
+      "description": "xscript 管理脚本",
       "installation": "装载管理",
       "operation": "操作管理",
       "configuration": "配置管理",

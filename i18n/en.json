@@ -22,7 +22,7 @@
       "default": "Default"
     },
     "index": {
-      "description": "xrayscript Management Script",
+      "description": "xscript Management Script",
       "installation": "Installation",
       "operation": "Operation",
       "configuration": "Configuration",

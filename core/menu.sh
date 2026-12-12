@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # =============================================================================
 # 脚本名称: menu.sh
-# 功能描述: 提供交互式菜单界面，用于 xrayscript 项目的主控制台。
+# 功能描述: 提供交互式菜单界面，用于 xscript 项目的主控制台。
 #           显示各种配置选项、状态信息和操作菜单，支持多语言。
 #           i18n 文本走内存缓存，避免每次取词都启动 jq 子进程。
 # 依赖: bash, jq, sed, base64
@@ -91,7 +91,7 @@ function menu_index() {
     version="$(json_get "${SCRIPT_CONFIG_PATH}" 'version')"
     i18n_fill description "${CUR_FILE}.index.description"
 
-    printf '%b--------------- xrayscript ------------------%b\n' "${BOLD}${CYAN}" "${NC}"
+    printf '%b--------------- xscript ------------------%b\n' "${BOLD}${CYAN}" "${NC}"
     printf "Version      : %b%s%b\n" "${GREEN}" "${version}" "${NC}"
     echo "Description  : ${description}"
 

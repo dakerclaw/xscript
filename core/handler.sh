@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # =============================================================================
 # 脚本名称: handler.sh
-# 功能描述: xrayscript 项目的处理器脚本，执行具体的操作：安装/卸载 Xray 与 Nginx、
+# 功能描述: xscript 项目的处理器脚本，执行具体的操作：安装/卸载 Xray 与 Nginx、
 #           生成配置、启停服务、管理 Docker 容器与路由规则等。
 #           由 main.sh 调用，根据传入参数执行相应功能。
 # 依赖: bash, jq, curl, systemctl, crontab, sed, awk, grep, cut, tr
@@ -1601,7 +1601,6 @@ function handler_install() {
 # =============================================================================
 # 函数名称: purge_remove_cron
 # 功能描述: 从 root crontab 中移除 geodata 自动更新任务。
-#           兼容历史版本写入的旧路径 (例如 /usr/local/xray-script)。
 # =============================================================================
 function purge_remove_cron() {
     local current=''
@@ -1610,11 +1609,8 @@ function purge_remove_cron() {
     current="$(crontab -l 2>/dev/null || true)"
     [[ -n "${current}" ]] || return 0
 
-    # 关键字同时覆盖当前路径与历史上出现过的带连字符路径
     filtered="$(printf '%s\n' "${current}" |
-        grep -v -F "${GEODATA_PATH}" |
-        grep -v -F 'xrayscript/tool/geodata.sh' |
-        grep -v -F 'xray-script/tool/geodata.sh' || true)"
+        grep -v -F "${GEODATA_PATH}" || true)"
 
     if [[ -z "${filtered//[[:space:]]/}" ]]; then
         crontab -r 2>/dev/null || true

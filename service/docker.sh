@@ -122,9 +122,9 @@ function get_container_ip() {
 # 函数名称: build_warp / enable_warp / disable_warp
 # =============================================================================
 function build_warp() {
-    if ! docker images --format '{{.Repository}}' | grep -qx 'xrayscript-warp'; then
+    if ! docker images --format '{{.Repository}}' | grep -qx 'xscript-warp'; then
         _info "$(t warp.build.start)"
-        docker build -t xrayscript-warp "${CONFIG_DIR}/cloudflare-warp" || _error "$(t warp.build.fail)"
+        docker build -t xscript-warp "${CONFIG_DIR}/cloudflare-warp" || _error "$(t warp.build.fail)"
     fi
 }
 
@@ -132,18 +132,18 @@ function enable_warp() {
     local container_ip=''
     local msg=''
 
-    if ! container_running 'xrayscript-warp'; then
+    if ! container_running 'xscript-warp'; then
         _info "$(t warp.enable.start)"
         mkdir -vp "${WARP_DIR}" >&2
-        docker run -d --restart=always --name=xrayscript-warp \
+        docker run -d --restart=always --name=xscript-warp \
             --log-driver json-file --log-opt max-size=100m --log-opt max-file=3 \
-            -v "${WARP_DIR}":/var/lib/cloudflare-warp:rw xrayscript-warp >&2 ||
+            -v "${WARP_DIR}":/var/lib/cloudflare-warp:rw xscript-warp >&2 ||
             _error "$(t warp.build.fail)"
         # 容器首次启动需要注册 WARP 账号，等待其就绪
         sleep 3
     fi
 
-    container_ip="$(get_container_ip 'xrayscript-warp')"
+    container_ip="$(get_container_ip 'xscript-warp')"
     if [[ -n "${container_ip}" ]]; then
         msg="$(t warp.enable.success "container_ip" "${container_ip}")"
         _info "${msg}"
@@ -152,11 +152,11 @@ function enable_warp() {
 }
 
 function disable_warp() {
-    if container_running 'xrayscript-warp'; then
+    if container_running 'xscript-warp'; then
         _warn "$(t warp.disable.stop)"
-        docker stop xrayscript-warp >/dev/null 2>&1
-        docker rm xrayscript-warp >/dev/null 2>&1
-        docker image rm xrayscript-warp >/dev/null 2>&1 || true
+        docker stop xscript-warp >/dev/null 2>&1
+        docker rm xscript-warp >/dev/null 2>&1
+        docker image rm xscript-warp >/dev/null 2>&1 || true
         rm -rf "${WARP_DIR}"
         _info "$(t warp.disable.success)"
     fi
@@ -314,7 +314,7 @@ function stop_cloudreve_v4() {
 # 函数名称: clean_container_logs / obtain_container_ip
 # =============================================================================
 function clean_container_logs() {
-    local container_name_or_id="${1:-xrayscript-warp}"
+    local container_name_or_id="${1:-xscript-warp}"
     local log_path=''
 
     log_path="$(docker inspect --format='{{.LogPath}}' "${container_name_or_id}" 2>/dev/null)"
@@ -323,7 +323,7 @@ function clean_container_logs() {
 }
 
 function obtain_container_ip() {
-    local container_name="${1:-xrayscript-warp}"
+    local container_name="${1:-xscript-warp}"
     local container_ip=''
 
     container_ip="$(get_container_ip "${container_name}")"

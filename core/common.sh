@@ -43,7 +43,7 @@ readonly GREEN YELLOW RED CYAN BOLD NC
 # 公共目录路径 (调用方需先定义 PROJECT_ROOT；此处不再用 readonly，避免重复 source 冲突)
 PROJECT_ROOT="${PROJECT_ROOT:-$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)}"
 
-# HOME 未设置 (sudo su / env -i 等场景) 时回退到 /root，避免路径解析成 "/.xrayscript"
+# HOME 未设置 (sudo su / env -i 等场景) 时回退到 /root，避免路径解析成 "/.xscript"
 if [[ -z "${HOME:-}" ]]; then
     if [[ "$(id -u 2>/dev/null)" == "0" ]]; then
         export HOME='/root'
@@ -52,7 +52,7 @@ if [[ -z "${HOME:-}" ]]; then
     fi
 fi
 
-SCRIPT_CONFIG_DIR="${SCRIPT_CONFIG_DIR:-${HOME}/.xrayscript}"                                              # 主配置文件目录
+SCRIPT_CONFIG_DIR="${SCRIPT_CONFIG_DIR:-${HOME}/.xscript}"                                              # 主配置文件目录
 I18N_DIR="${I18N_DIR:-${PROJECT_ROOT}/i18n}"                                                                # 国际化文件目录
 CONFIG_DIR="${CONFIG_DIR:-${PROJECT_ROOT}/config}"                                                          # 配置文件目录
 SERVICE_DIR="${SERVICE_DIR:-${PROJECT_ROOT}/service}"                                                       # 服务管理脚本目录
@@ -427,7 +427,7 @@ function json_get_array() {
 # 函数名称: init_script_config
 # 功能描述: 确保配置目录与配置文件存在。
 #           HOME 未设置 (如某些 sudo 场景) 时回退到 /root，
-#           避免把配置写到 /.xrayscript 这类错误路径。
+#           避免把配置写到 /.xscript 这类错误路径。
 #           配置文件缺失时从项目模板 (config.json) 初始化。
 # 返回值: 0-就绪 1-失败
 # =============================================================================

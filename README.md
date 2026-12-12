@@ -1,6 +1,6 @@
 中文 | [English](/README.en.md)
 
-# xrayscript 管理脚本 :sparkles:
+# xscript 管理脚本 :sparkles:
 
 纯 Shell 编写的 Xray 一键部署与管理脚本，支持 REALITY、XHTTP、SNI 分流、WARP 分流与自定义反代站点。
 
@@ -37,10 +37,10 @@ SNI 配置额外支持：
 ## BBR 加速
 
 首次快速安装（`--vision` / `--xhttp` / `--fallback`）会自动开启 TCP BBR
-（拥塞控制 `bbr` + 队列 `fq`）。配置写入 `/etc/sysctl.d/99-xrayscript-bbr.conf`，重启后仍然生效。
+（拥塞控制 `bbr` + 队列 `fq`）。配置写入 `/etc/sysctl.d/99-xscript-bbr.conf`，重启后仍然生效。
 
 - 菜单入口：`管理配置` → `开/关 BBR 加速`
-- 命令行：`bash /usr/local/xrayscript/core/handler.sh --bbr toggle|enable|disable|status`
+- 命令行：`bash /usr/local/xscript/core/handler.sh --bbr toggle|enable|disable|status`
 - 内核不支持 BBR（部分 OpenVZ / LXC 容器）时会提示并跳过，不影响其它功能
 - 主动关闭后再次快速安装不会强制开启
 
@@ -52,7 +52,7 @@ SNI 配置额外支持：
 - 开启：启用 Xray Stats API 采集（`stats` + `policy` 计数项），会重启 Xray
 - 关闭：停止采集以降低开销，累计数据同时丢失，会重启 Xray
 - 清空：保持采集开关不变，仅把累计流量归零（无需重启）
-- 命令行：`bash /usr/local/xrayscript/core/handler.sh --traffic show|enable|disable|reset|status`
+- 命令行：`bash /usr/local/xscript/core/handler.sh --traffic show|enable|disable|reset|status`
 - 开关状态记在配置文件 `.system.stats`，重装或改端口后仍然保持
 - 子菜单选 `0` 返回主菜单；任何操作执行完也会自动回到主菜单，在主菜单选 `0` 退出
 
@@ -71,22 +71,22 @@ SNI 配置额外支持：
 **一键下载并进入界面：**
 
 ```sh
-wget --no-check-certificate -O ${HOME}/xrayscript-install.sh https://raw.githubusercontent.com/dakerclaw/xrayscript/main/install.sh && bash ${HOME}/xrayscript-install.sh
+wget --no-check-certificate -O ${HOME}/xscript-install.sh https://raw.githubusercontent.com/dakerclaw/xscript/main/install.sh && bash ${HOME}/xscript-install.sh
 ```
 
 **分步执行：**
 
 ```sh
 # 1. 下载
-wget --no-check-certificate -O ${HOME}/xrayscript-install.sh https://raw.githubusercontent.com/dakerclaw/xrayscript/main/install.sh
+wget --no-check-certificate -O ${HOME}/xscript-install.sh https://raw.githubusercontent.com/dakerclaw/xscript/main/install.sh
 
 # 2. 进入交互界面
-bash ${HOME}/xrayscript-install.sh
+bash ${HOME}/xscript-install.sh
 
 # 3. 或直接快速安装
-bash ${HOME}/xrayscript-install.sh --vision     # VLESS + Vision + REALITY
-bash ${HOME}/xrayscript-install.sh --xhttp      # VLESS + XHTTP + REALITY
-bash ${HOME}/xrayscript-install.sh --fallback   # Vision + XHTTP 复合
+bash ${HOME}/xscript-install.sh --vision     # VLESS + Vision + REALITY
+bash ${HOME}/xscript-install.sh --xhttp      # VLESS + XHTTP + REALITY
+bash ${HOME}/xscript-install.sh --fallback   # Vision + XHTTP 复合
 ```
 
 ## 简化版（单文件）
@@ -97,13 +97,13 @@ bash ${HOME}/xrayscript-install.sh --fallback   # Vision + XHTTP 复合
 **交互式安装：**
 
 ```sh
-wget --no-check-certificate -O ${HOME}/xrays.sh https://raw.githubusercontent.com/dakerclaw/xrayscript/main/xrays.sh && bash ${HOME}/xrays.sh
+wget --no-check-certificate -O ${HOME}/xrays.sh https://raw.githubusercontent.com/dakerclaw/xscript/main/xrays.sh && bash ${HOME}/xrays.sh
 ```
 
 **一行装完（不交互，全部走默认值：443 端口、随机 UUID、随机 SNI、自动生成 shortId）：**
 
 ```sh
-wget -qO- https://raw.githubusercontent.com/dakerclaw/xrayscript/main/xrays.sh | bash
+wget -qO- https://raw.githubusercontent.com/dakerclaw/xscript/main/xrays.sh | bash
 ```
 
 | 项目 | 简化版 `xrays.sh` | 完整版 `install.sh` |
@@ -120,9 +120,9 @@ wget -qO- https://raw.githubusercontent.com/dakerclaw/xrayscript/main/xrays.sh |
 ## 界面预览
 
 ```sh
---------------- xrayscript ------------------
+--------------- xscript ------------------
 Version      : v2026.11.01
-Description  : xrayscript 管理脚本
+Description  : xscript 管理脚本
 ------------------ 装载管理 ------------------
 1. 完整安装
 2. 仅安装/更新
@@ -179,12 +179,12 @@ Description  : xrayscript 管理脚本
 
 | 组件 | 路径 |
 | --- | --- |
-| 脚本本体 | `/usr/local/xrayscript` |
-| 脚本配置 | `$HOME/.xrayscript/config.json` |
+| 脚本本体 | `/usr/local/xscript` |
+| 脚本配置 | `$HOME/.xscript/config.json` |
 | Nginx | `/usr/local/nginx` |
-| Cloudreve | `$HOME/.xrayscript/docker/cloudreve` |
-| Cloudflare-warp | `$HOME/.xrayscript/docker/warp` |
-| WARP 容器 | `xrayscript-warp` |
+| Cloudreve | `$HOME/.xscript/docker/cloudreve` |
+| Cloudflare-warp | `$HOME/.xscript/docker/warp` |
+| WARP 容器 | `xscript-warp` |
 | Xray | 见 [Xray-install](https://github.com/XTLS/Xray-install) |
 
 ## 依赖

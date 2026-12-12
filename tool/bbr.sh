@@ -21,8 +21,8 @@
 PATH="/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin:/usr/local/sbin:${PATH:-}"
 export PATH
 
-readonly BBR_CONF='/etc/sysctl.d/99-xrayscript-bbr.conf'
-readonly TCP_CONF='/etc/sysctl.d/99-xrayscript-tcp.conf'
+readonly BBR_CONF='/etc/sysctl.d/99-xscript-bbr.conf'
+readonly TCP_CONF='/etc/sysctl.d/99-xscript-tcp.conf'
 readonly CC_PATH='/proc/sys/net/ipv4/tcp_congestion_control'
 readonly AVAIL_PATH='/proc/sys/net/ipv4/tcp_available_congestion_control'
 readonly QDISC_PATH='/proc/sys/net/core/default_qdisc'
@@ -91,7 +91,7 @@ function bbr_available() {
 # =============================================================================
 function tune_buffers() {
     cat >"${TCP_CONF}" <<'EOF' || return 1
-# Managed by xrayscript: TCP buffer tuning for high-latency proxy links
+# Managed by xscript: TCP buffer tuning for high-latency proxy links
 # 高延迟链路(如 CN->US, RTT 约 200ms)需要更大窗口才能跑满带宽
 
 # 缓冲区上限: 默认 208KB -> 16MB
@@ -146,7 +146,7 @@ function enable() {
     fi
 
     cat >"${BBR_CONF}" <<'EOF' || return 1
-# Managed by xrayscript: TCP BBR congestion control
+# Managed by xscript: TCP BBR congestion control
 net.core.default_qdisc = fq
 net.ipv4.tcp_congestion_control = bbr
 EOF

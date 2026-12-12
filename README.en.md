@@ -38,10 +38,10 @@ The SNI profile additionally supports:
 
 The first quick install (`--vision` / `--xhttp` / `--fallback`) enables TCP BBR
 (congestion control `bbr` + qdisc `fq`) automatically. The setting is persisted in
-`/etc/sysctl.d/99-xrayscript-bbr.conf`, so it survives reboots.
+`/etc/sysctl.d/99-xscript-bbr.conf`, so it survives reboots.
 
 - Menu: `Configuration Management` → `Enable/Disable BBR`
-- CLI: `bash /usr/local/xrayscript/core/handler.sh --bbr toggle|enable|disable|status`
+- CLI: `bash /usr/local/xscript/core/handler.sh --bbr toggle|enable|disable|status`
 - On kernels without BBR (some OpenVZ / LXC containers) it warns and skips; other features are unaffected
 - If you disable it manually, a later quick install will not force it back on
 
@@ -54,7 +54,7 @@ traffic statistics.
 - Enable: turn on Xray Stats API collection (`stats` + `policy` counters); restarts Xray
 - Disable: stop collecting to reduce overhead and drop the counters; restarts Xray
 - Reset: keep the switch as is and only zero the counters (no restart)
-- CLI: `bash /usr/local/xrayscript/core/handler.sh --traffic show|enable|disable|reset|status`
+- CLI: `bash /usr/local/xscript/core/handler.sh --traffic show|enable|disable|reset|status`
 - The switch is stored as `.system.stats`, so it survives reinstall and port changes
 - Select `0` in the submenu to go back to the main menu; after any action the main
   menu is shown again, and `0` there exits
@@ -74,22 +74,22 @@ traffic statistics.
 **Download and launch the menu:**
 
 ```sh
-wget --no-check-certificate -O ${HOME}/xrayscript-install.sh https://raw.githubusercontent.com/dakerclaw/xrayscript/main/install.sh && bash ${HOME}/xrayscript-install.sh
+wget --no-check-certificate -O ${HOME}/xscript-install.sh https://raw.githubusercontent.com/dakerclaw/xscript/main/install.sh && bash ${HOME}/xscript-install.sh
 ```
 
 **Step by step:**
 
 ```sh
 # 1. Download
-wget --no-check-certificate -O ${HOME}/xrayscript-install.sh https://raw.githubusercontent.com/dakerclaw/xrayscript/main/install.sh
+wget --no-check-certificate -O ${HOME}/xscript-install.sh https://raw.githubusercontent.com/dakerclaw/xscript/main/install.sh
 
 # 2. Open the interactive menu
-bash ${HOME}/xrayscript-install.sh
+bash ${HOME}/xscript-install.sh
 
 # 3. Or install a profile directly
-bash ${HOME}/xrayscript-install.sh --vision     # VLESS + Vision + REALITY
-bash ${HOME}/xrayscript-install.sh --xhttp      # VLESS + XHTTP + REALITY
-bash ${HOME}/xrayscript-install.sh --fallback   # Vision + XHTTP composite
+bash ${HOME}/xscript-install.sh --vision     # VLESS + Vision + REALITY
+bash ${HOME}/xscript-install.sh --xhttp      # VLESS + XHTTP + REALITY
+bash ${HOME}/xscript-install.sh --fallback   # Vision + XHTTP composite
 ```
 
 ## Lite Version (Single File)
@@ -100,13 +100,13 @@ One file, no menu, installs its own dependencies and enables BBR. Press Enter to
 **Interactive install:**
 
 ```sh
-wget --no-check-certificate -O ${HOME}/xrays.sh https://raw.githubusercontent.com/dakerclaw/xrayscript/main/xrays.sh && bash ${HOME}/xrays.sh
+wget --no-check-certificate -O ${HOME}/xrays.sh https://raw.githubusercontent.com/dakerclaw/xscript/main/xrays.sh && bash ${HOME}/xrays.sh
 ```
 
 **One-liner (no prompts, all defaults: port 443, random UUID, random SNI, generated shortId):**
 
 ```sh
-wget -qO- https://raw.githubusercontent.com/dakerclaw/xrayscript/main/xrays.sh | bash
+wget -qO- https://raw.githubusercontent.com/dakerclaw/xscript/main/xrays.sh | bash
 ```
 
 | Item | Lite `xrays.sh` | Full `install.sh` |
@@ -123,9 +123,9 @@ When an existing Vision + REALITY inbound is found, it keeps the current paramet
 ## Interface Preview
 
 ```sh
---------------- xrayscript ------------------
+--------------- xscript ------------------
 Version      : v2026.11.01
-Description  : xrayscript Management Script
+Description  : xscript Management Script
 ------------------ Installation ------------------
 1. Full Installation
 2. Install/Update Only
@@ -182,12 +182,12 @@ Description  : xrayscript Management Script
 
 | Component | Path |
 | --- | --- |
-| Script | `/usr/local/xrayscript` |
-| Script config | `$HOME/.xrayscript/config.json` |
+| Script | `/usr/local/xscript` |
+| Script config | `$HOME/.xscript/config.json` |
 | Nginx | `/usr/local/nginx` |
-| Cloudreve | `$HOME/.xrayscript/docker/cloudreve` |
-| Cloudflare-warp | `$HOME/.xrayscript/docker/warp` |
-| WARP container | `xrayscript-warp` |
+| Cloudreve | `$HOME/.xscript/docker/cloudreve` |
+| Cloudflare-warp | `$HOME/.xscript/docker/warp` |
+| WARP container | `xscript-warp` |
 | Xray | see [Xray-install](https://github.com/XTLS/Xray-install) |
 
 ## Dependencies
