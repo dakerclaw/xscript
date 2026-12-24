@@ -41,7 +41,11 @@ export PATH
 readonly GREEN YELLOW RED CYAN BOLD NC
 
 # 公共目录路径 (调用方需先定义 PROJECT_ROOT；此处不再用 readonly，避免重复 source 冲突)
-PROJECT_ROOT="${PROJECT_ROOT:-$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)}"
+# 调用方(handler/ssl 等)可能已把 PROJECT_ROOT 设为 readonly, 因此仅在未设置时赋值,
+# 避免 source 时触发 "PROJECT_ROOT: readonly variable" 警告
+if [[ -z "${PROJECT_ROOT:-}" ]]; then
+    PROJECT_ROOT="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+fi
 
 # HOME 未设置 (sudo su / env -i 等场景) 时回退到 /root，避免路径解析成 "/.xscript"
 if [[ -z "${HOME:-}" ]]; then

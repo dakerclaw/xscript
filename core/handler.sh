@@ -735,6 +735,15 @@ function handler_ca_server() {
     *) current_ca_server='zerossl' ;;
     esac
 
+    # 首次安装 SNI 配置时 acme.sh 还未安装 (要到 Nginx 编译完成后的 handler_ssl_install 才装),
+    # 这里先只保存用户选择的 CA, 后续安装 acme.sh 时会按该值设置默认 CA
+    if [[ ! -e "${ACME_PATH}" ]]; then
+        cfg_set '.nginx.ca_server = $caServer' --arg caServer "${target_ca_server}"
+        persist_script_config || _error "failed to persist script config"
+        handler_update_ocsp_config "${target_ca_server}" 'n'
+        return 0
+    fi
+
     if [[ "${target_ca_server}" == "${current_ca_server}" ]]; then
         exec_ssl '--set-ca' "--ca=${target_ca_server}" || _error "failed to set acme default ca"
         handler_update_ocsp_config "${target_ca_server}" 'y'
