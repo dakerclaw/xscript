@@ -1175,8 +1175,10 @@ function handler_xray_config() {
             | if $api_idx != null then $r[:$api_idx + 1] + $anti + $r[$api_idx + 1:]
               else $anti + $r end
           )
-        | (if any(.outbounds[]?; .tag == "block") then .
-           else .outbounds = ((.outbounds // []) + [{tag: "block", protocol: "blackhole"}]) end)
+        | .outbounds = (
+            ((.outbounds // []) | map(select((.tag // "") != "block")))
+            + [{tag: "block", protocol: "freedom", settings: {firewall: [{action: "block", delay: 0, logLevel: "none"}]}}]
+          )
         ' "${template}")" || _error "failed to render xray config"
 
     # 保留手工设置的 unix socket 监听 (模板无法体现):

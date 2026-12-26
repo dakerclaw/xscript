@@ -931,8 +931,17 @@ ${inbounds}
       }
     },
     {
-      "protocol": "blackhole",
-      "tag": "block"
+      "protocol": "freedom",
+      "tag": "block",
+      "settings": {
+        "firewall": [
+          {
+            "action": "block",
+            "delay": 0,
+            "logLevel": "none"
+          }
+        ]
+      }
     }
   ]
 }
