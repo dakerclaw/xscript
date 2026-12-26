@@ -241,6 +241,11 @@ function menu_ca_vendor() {
 # 功能描述: 显示配置管理菜单。
 # =============================================================================
 function menu_config() {
+    local tag=''
+    local sni_note=''
+
+    tag="$(json_get "${SCRIPT_CONFIG_PATH}" 'xray.tag')"
+
     menu_title 'config_management.title'
     menu_item 1 'config_management.option1'
     menu_item 2 'config_management.option2'
@@ -250,7 +255,12 @@ function menu_config() {
     menu_item 6 'config_management.option6'
     menu_item 7 'config_management.option7'
     menu_item 8 'config_management.option8'
-    menu_item 9 'config_management.option9'
+    if [[ "${tag,,}" == 'sni' ]]; then
+        i18n_fill sni_note "${CUR_FILE}.ipv6_config.sni_menu_note"
+        menu_item 9 'config_management.option9' "${YELLOW}" "(${sni_note})"
+    else
+        menu_item 9 'config_management.option9'
+    fi
 
     menu_back_item
     menu_line

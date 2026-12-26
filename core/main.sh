@@ -342,6 +342,15 @@ function processes_language() {
 # =============================================================================
 function processes_ipv6() {
     local choose=0
+    local tag=''
+    local msg=''
+
+    tag="$(json_get "${SCRIPT_CONFIG_PATH}" 'xray.tag')"
+    if [[ "${tag,,}" == 'sni' ]]; then
+        i18n_fill msg 'menu.ipv6_config.sni_unavailable'
+        _info "${msg}"
+        return 0
+    fi
 
     exec_menu '--ipv6'
     choose=$?
@@ -361,15 +370,26 @@ function processes_ipv6() {
 # =============================================================================
 function processes_config() {
     local choose=0
+    local tag=''
+    local msg=''
 
     exec_menu '--management'
     choose=$?
+
+    tag="$(json_get "${SCRIPT_CONFIG_PATH}" 'xray.tag')"
 
     case ${choose} in
     1) processes_xray_config ;;
     2) processes_routing ;;
     3) processes_sni_config ;;
-    4) exec_handler '--change-port' ;;
+    4)
+        if [[ "${tag,,}" == 'sni' ]]; then
+            i18n_fill msg 'handler.sni.port_fixed'
+            _info "${msg}"
+            return 0
+        fi
+        exec_handler '--change-port'
+        ;;
     5) exec_handler '--geodata-cron' ;;
     6) processes_language ;;
     7) exec_handler '--bbr' 'toggle' ;;

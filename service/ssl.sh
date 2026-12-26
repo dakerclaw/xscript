@@ -153,7 +153,13 @@ function restore_nginx_conf() {
     local nginx_conf="${NGINX_CONFIG_PATH}/nginx.conf"
     local nginx_conf_bak="${nginx_conf}.ssl_script.bak"
 
-    [[ -f "${nginx_conf_bak}" ]] && mv -f "${nginx_conf_bak}" "${nginx_conf}"
+    if [[ -f "${nginx_conf_bak}" ]]; then
+        mv -f "${nginx_conf_bak}" "${nginx_conf}" || return 0
+        # best-effort: 避免异常退出后 nginx 继续跑临时 80 端口验证配置
+        if command -v nginx >/dev/null 2>&1; then
+            nginx -t >/dev/null 2>&1 && systemctl reload nginx >/dev/null 2>&1 || true
+        fi
+    fi
 }
 
 # =============================================================================
@@ -174,15 +180,16 @@ function use_letsencrypt_fallback() {
 # 函数名称: install_acme_sh
 # =============================================================================
 function install_acme_sh() {
-    if [[ -e "${ACME_CMD}" ]]; then
-        _info "$(t install.already_installed)"
-        return 0
-    fi
-
-    _info "$(t install.start)"
     resolve_ca_server
 
-    curl -fsSL https://get.acme.sh | sh -s "email=${ACCOUNT_EMAIL}" || _error "$(t install.fail_download)"
+    if [[ ! -e "${ACME_CMD}" ]]; then
+        _info "$(t install.start)"
+        curl -fsSL https://get.acme.sh | sh -s "email=${ACCOUNT_EMAIL}" || _error "$(t install.fail_download)"
+    else
+        _info "$(t install.already_installed)"
+    fi
+
+    # 允许重入: acme.sh 已存在但上次中途退出(未设默认 CA / 未开自动升级)时可补齐
     "${ACME_CMD}" --upgrade --auto-upgrade || _error "$(t install.fail_autoupgrade)"
     "${ACME_CMD}" --set-default-ca --server "${CA_SERVER}" || _error "$(t install.fail_set_ca)"
 }
@@ -213,6 +220,12 @@ function prepare_acme_webroot() {
     local nginx_conf_bak="${nginx_conf}.ssl_script.bak"
 
     [[ -d "${ACME_WEBROOT_PATH}" ]] || mkdir -vp "${ACME_WEBROOT_PATH}" || _error "$(t issue.fail_create_acme_dir "ACME_WEBROOT_PATH" "${ACME_WEBROOT_PATH}")"
+
+    # 若上次被 SIGKILL/断电中断，先恢复残留备份，避免把临时配置当原配置备份
+    if [[ -f "${nginx_conf_bak}" ]]; then
+        _warn "restoring leftover nginx config backup from interrupted ssl operation"
+        mv -f "${nginx_conf_bak}" "${nginx_conf}" || _error "$(t issue.fail_reload_nginx)"
+    fi
     [[ -f "${nginx_conf}" ]] && cp -f "${nginx_conf}" "${nginx_conf_bak}" || true
 
     cat >"${nginx_conf}" <<EOF
@@ -229,6 +242,7 @@ http {
     keepalive_timeout  65;
     server {
         listen       80;
+        listen       [::]:80;
         location ^~ /.well-known/acme-challenge/ {
             root ${ACME_WEBROOT_PATH};
         }
@@ -263,7 +277,13 @@ function issue_certificate() {
 
     mkdir -vp "${cert_path}" || _error "$(t issue.fail_create_cert_dir "cert_path" "${cert_path}")"
 
-    trap restore_nginx_conf EXIT
+    # 若上次异常中断遗留了备份，先恢复再开始，避免把临时配置当作正式配置备份
+    if [[ -f "${nginx_conf_bak}" ]]; then
+        _warn "restoring leftover nginx config backup before issuing certificate"
+        mv -f "${nginx_conf_bak}" "${nginx_conf}" || true
+    fi
+
+    trap restore_nginx_conf EXIT INT TERM
 
     prepare_acme_webroot
 
@@ -288,7 +308,7 @@ function issue_certificate() {
     fi
 
     restore_nginx_conf
-    trap - EXIT
+    trap - EXIT INT TERM
 
     "${ACME_CMD}" --install-cert --ecc -d "${DOMAIN}" \
         --key-file "${cert_path}/privkey.pem" \

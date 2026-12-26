@@ -73,6 +73,27 @@ function get_remote_host() {
 }
 
 # =============================================================================
+# 函数名称: has_ipv6_endpoint
+# 功能描述: 判断是否存在可用的 IPv6 监听入口:
+#           Xray 有非 unix socket 的 IPv6 监听 (listen 含 ":")，
+#           或 SNI 模式由 Nginx 固定监听 IPv4+IPv6 443。
+# =============================================================================
+function has_ipv6_endpoint() {
+    local tag=''
+
+    tag="$(json_get - '.xray.tag' SCRIPT_CONFIG 2>/dev/null | tr -d '\r')"
+    [[ "${tag,,}" == 'sni' ]] && return 0
+
+    printf '%s' "${XRAY_CONFIG}" | jq -e '
+        any(.inbounds[]?;
+            ((.protocol // "") == "vless")
+            and ((.listen // "") | contains(":"))
+            and ((.listen // "") | startswith("/") | not)
+            and (.port != null))
+    ' >/dev/null 2>&1
+}
+
+# =============================================================================
 # 函数名称: get_remote_host_v6
 # 功能描述: 获取本机公网 IPv6 (只请求一次)。没有 IPv6 出网时返回空。
 # =============================================================================
@@ -114,7 +135,10 @@ function get_common_config() {
     [[ "${random}" =~ ^[0-9]+$ ]] || random=0
 
     CLIENT_CONFIG[remote_host]="$(get_remote_host)"
-    CLIENT_CONFIG[remote_host_v6]="$(get_remote_host_v6)"
+    CLIENT_CONFIG[remote_host_v6]=''
+    if has_ipv6_endpoint; then
+        CLIENT_CONFIG[remote_host_v6]="$(get_remote_host_v6)"
+    fi
     # port 以脚本配置为准 (SNI 模式入站监听 unix socket，Xray 配置里没有 port)，
     # 脚本配置缺失时回退到 Xray 实际入站的 port
     CLIENT_CONFIG[port]="$(json_get - '.xray.port' SCRIPT_CONFIG)"
@@ -244,6 +268,7 @@ function build_ipv6_share_link() {
     local saved_port=''
     local link=''
     local port6=''
+    local tag=''
 
     host="${CLIENT_CONFIG[remote_host_v6]}"
     [[ -n "${host}" ]] || return 0
@@ -254,13 +279,20 @@ function build_ipv6_share_link() {
 
     # IPv6 可能单独占用端口 (NAT 机: IPv4 映射端口 / IPv6 直连), 以实际入站为准
     port6="$(printf '%s' "${XRAY_CONFIG}" | jq -r '
-        [ .inbounds[]?
-          | select((.listen // "") | contains(":"))
-          | select((.listen // "") | startswith("/") | not)
-          | select(.port != null)
-          | .port ] | (.[0] // empty)' 2>/dev/null | tr -d '\r')"
+        ([ .inbounds[]?
+           | select((.listen // "") | contains(":"))
+           | select((.listen // "") | startswith("/") | not)
+           | select(.port != null)
+           | select((.protocol // "") == "vless") ] | .[0].port) // empty' 2>/dev/null | tr -d '\r')"
+    port6="${port6//$'\r'/}"
+    # 没有 IPv6 入站时只有 SNI 模式可用 (Nginx 固定监听 IPv4+IPv6 443)
+    if [[ -z "${port6}" ]]; then
+        tag="$(json_get - '.xray.tag' SCRIPT_CONFIG 2>/dev/null | tr -d '\r')"
+        [[ "${tag,,}" == 'sni' ]] || return 0
+        port6="${CLIENT_CONFIG[port]}"
+    fi
     saved_port="${CLIENT_CONFIG[port]}"
-    [[ -n "${port6}" ]] && CLIENT_CONFIG[port]="${port6}"
+    CLIENT_CONFIG[port]="${port6}"
 
     saved="${SHARE_LINK}"
     build_share_link "${host}"
@@ -369,12 +401,14 @@ function show_config() {
     echo "${SHARE_LINK}"
 
     # IPv6 已部署时额外输出一条 AAAA 分享链接 (IPv4 被墙时可直接改用该链接)
-    if [[ -n "${CLIENT_CONFIG[remote_host_v6]}" && "${CLIENT_CONFIG[remote_host_v6]}" != "${CLIENT_CONFIG[remote_host]}" ]]; then
-        i18n_fill title "${CUR_FILE}.link_v6"
-        echo "------------------ ${title} ------------------"
+    if [[ -n "${CLIENT_CONFIG[remote_host_v6]}" && "${CLIENT_CONFIG[remote_host_v6]}" != "${CLIENT_CONFIG[remote_host]}" ]] && has_ipv6_endpoint; then
         link_v6="$(build_ipv6_share_link)"
-        echo "${link_v6}"
-        SHARE_LINK_V6="${link_v6}"
+        if [[ -n "${link_v6}" ]]; then
+            i18n_fill title "${CUR_FILE}.link_v6"
+            echo "------------------ ${title} ------------------"
+            echo "${link_v6}"
+            SHARE_LINK_V6="${link_v6}"
+        fi
     fi
 
     i18n_fill title "${CUR_FILE}.qr"

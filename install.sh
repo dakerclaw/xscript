@@ -349,18 +349,46 @@ function check_version() {
         rm -rf "${temp_dir}"
         mkdir -vp "${temp_dir}"
         download_files "${temp_dir}"
-        [[ -n "${PROJECT_ROOT}" && "${PROJECT_ROOT}" != '/' ]] ||
+        local backup_dir="${PROJECT_ROOT}.bak.$$"
+        local entry_tmp="${CUR_DIR}/.${CUR_FILE}.tmp.$$"
+        [[ -n "${PROJECT_ROOT}" && "${PROJECT_ROOT}" != '/' && "${PROJECT_ROOT}" != '/usr' && "${PROJECT_ROOT}" != '/usr/local' ]] ||
             _error "invalid install dir: '${PROJECT_ROOT}'"
-        rm -rf "${PROJECT_ROOT}"
-        mv -f "${temp_dir}" "${PROJECT_ROOT}"
-        rm -f "${CUR_DIR}/${CUR_FILE}"
-        cp -f "${PROJECT_ROOT}/install.sh" "${CUR_DIR}/${CUR_FILE}"
+        [[ -f "${temp_dir}/install.sh" && -f "${temp_dir}/core/main.sh" ]] ||
+            _error "downloaded package is incomplete, keep current install"
+        rm -rf "${backup_dir}"
+
+        # 先把旧版本移走保留备份，再切换新版本；失败时尽量恢复旧版本
+        if [[ -e "${PROJECT_ROOT}" ]]; then
+            mv -f "${PROJECT_ROOT}" "${backup_dir}" || _error "failed to backup current install"
+        fi
+        if ! mv -f "${temp_dir}" "${PROJECT_ROOT}"; then
+            [[ -e "${backup_dir}" ]] && mv -f "${backup_dir}" "${PROJECT_ROOT}" 2>/dev/null || true
+            _error "failed to activate new install (old version restored when possible)"
+        fi
+
+        # 入口脚本用临时文件 + 原子 mv，避免中断后入口丢失/半写
+        if ! cp -f "${PROJECT_ROOT}/install.sh" "${entry_tmp}"; then
+            rm -rf "${PROJECT_ROOT}" 2>/dev/null || true
+            [[ -e "${backup_dir}" ]] && mv -f "${backup_dir}" "${PROJECT_ROOT}" 2>/dev/null || true
+            rm -f "${entry_tmp}" 2>/dev/null || true
+            _error "failed to update entry script (old version restored when possible)"
+        fi
+        mv -f "${entry_tmp}" "${CUR_DIR}/${CUR_FILE}" || {
+            rm -f "${entry_tmp}" 2>/dev/null || true
+            _error "failed to replace entry script"
+        }
+
+        rm -rf "${backup_dir}" 2>/dev/null || true
         if [[ -n "${remote_version}" && -n "${remote_revision}" ]]; then
-            jq --arg v "${remote_version}" '.version = $v' "${SCRIPT_CONFIG_PATH}" >"${SCRIPT_CONFIG_PATH}.tmp" &&
-                mv -f "${SCRIPT_CONFIG_PATH}.tmp" "${SCRIPT_CONFIG_PATH}"
+            local cfg_tmp="${SCRIPT_CONFIG_PATH}.tmp.$$"
+            if jq --arg v "${remote_version}" '.version = $v' "${SCRIPT_CONFIG_PATH}" >"${cfg_tmp}"; then
+                mv -f "${cfg_tmp}" "${SCRIPT_CONFIG_PATH}" || rm -f "${cfg_tmp}"
+            else
+                rm -f "${cfg_tmp}"
+            fi
         fi
         echo -e "${GREEN}[${I18N_DATA['tip']}]${NC} ${I18N_DATA['completed']}"
-        # 保留原始参数重跑，否则快速安装 (--vision 等) 会退化成交互菜单
+        # 保留原始参数重跑，否则快速安装(--vision 等)会退化成交互菜单
         bash "${CUR_DIR}/${CUR_FILE}" "${ORIG_ARGS[@]}"
         exit 0
         ;;

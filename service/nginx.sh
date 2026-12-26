@@ -381,9 +381,20 @@ function source_update() {
     source_compile
 
     _info "$(t update.start_update)"
-    mv "${NGINX_PATH}/sbin/nginx" "${NGINX_PATH}/sbin/nginx_$(date +%F)"
+    local nginx_bin="${NGINX_PATH}/sbin/nginx"
+    local nginx_backup="${nginx_bin}_$(date +%F)"
+    local nginx_tmp="${nginx_bin}.tmp.$"
     backup_files "${NGINX_PATH}/modules"
-    cp objs/nginx "${NGINX_PATH}/sbin/"
+    cp objs/nginx "${nginx_tmp}" || _error "$(t update.fail_update)"
+    chmod 0755 "${nginx_tmp}" || { rm -f "${nginx_tmp}"; _error "$(t update.fail_update)"; }
+    if [[ -f "${nginx_bin}" ]]; then
+        cp -af "${nginx_bin}" "${nginx_backup}" || { rm -f "${nginx_tmp}"; _error "$(t update.fail_update)"; }
+    fi
+    mv -f "${nginx_tmp}" "${nginx_bin}" || {
+        [[ -f "${nginx_backup}" ]] && cp -af "${nginx_backup}" "${nginx_bin}" || true
+        rm -f "${nginx_tmp}"
+        _error "$(t update.fail_update)"
+    }
     cp objs/*.so "${NGINX_PATH}/modules/" 2>/dev/null || true
     ln -sf "${NGINX_PATH}/sbin/nginx" /usr/sbin/nginx
 

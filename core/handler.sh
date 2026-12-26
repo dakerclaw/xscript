@@ -197,6 +197,10 @@ function exec_read() {
         block-bt | block-cn | block-ad) result="${result:-Y}" ;;
         rules) result="${result:-N}" ;;
         port) exec_check '--port' "${result}" || continue ;;
+        port6)
+            # 留空表示仅监听 IPv4；填写时必须是合法端口
+            [[ -z "${result}" ]] || exec_check '--port' "${result}" || continue
+            ;;
         uuid | fallback) exec_check '--uuid' "${result}" ;;
         target) exec_check '--domain' "${result}" || continue ;;
         only-change-domain) result="${result:-Y}" ;;
@@ -664,7 +668,13 @@ function handler_routing() {
 
     XRAY_CONFIG="$(cat "${XRAY_CONFIG_PATH}" 2>/dev/null)"
     add_rule "${rule_tag}" "${rule_target}" "${user_input}" "${rule_type}"
-    printf '%s\n' "${XRAY_CONFIG}" >"${XRAY_CONFIG_PATH}" || _error "failed to write xray config"
+    local _xray_tmp=''
+    _xray_tmp="$(mktemp "${XRAY_CONFIG_PATH}.XXXXXX" 2>/dev/null)" || _xray_tmp="$(mktemp "${TMPDIR:-/tmp}/xray-config.XXXXXX")" || _error "failed to create temp xray config"
+    printf '%s\n' "${XRAY_CONFIG}" >"${_xray_tmp}" || { rm -f "${_xray_tmp}"; _error "failed to write xray config"; }
+    if cmd_exists 'xray'; then
+        xray run -test -config "${_xray_tmp}" >/dev/null 2>&1 || { rm -f "${_xray_tmp}"; _error "xray config validation failed"; }
+    fi
+    mv -f "${_xray_tmp}" "${XRAY_CONFIG_PATH}" || { rm -f "${_xray_tmp}"; _error "failed to write xray config"; }
 }
 
 # =============================================================================
@@ -800,6 +810,11 @@ function handler_script_config() {
     local XRAY_RULES_AD="${CONFIG_DATA['block-ad'],,}"
     local XRAY_PORT="${CONFIG_DATA['port']:-443}"
     local XRAY_PORT6="${CONFIG_DATA['port6']:-}"
+    # SNI 模式的监听端口由 Nginx 固定为 443 (IPv4+IPv6 双栈)，Xray 只监听 unix socket
+    if [[ "${CONFIG_TAG,,}" == 'sni' ]]; then
+        XRAY_PORT='443'
+        XRAY_PORT6=''
+    fi
     local XRAY_UUID=''
     local FALLBACK_UUID=''
     local XHTTP_PATH=''
@@ -905,6 +920,42 @@ function handler_x25519_config() {
 }
 
 # =============================================================================
+# 函数名称: xray_extra_inbounds
+# 功能描述: 读取现有 Xray 配置中由用户/历史流程添加的其它普通入站，
+#           排除模板自带的入站、api 入站、脚本生成的 <tag>-ipv6 副本以及
+#           unix socket 监听 (后者由 xray_socket_inbounds 单独保留)。
+#           重跑配置时合并回去，避免丢失 NAT 映射端口等额外入站。
+# =============================================================================
+function xray_extra_inbounds() {
+    local managed_tags='[]'
+
+    [[ -f "${XRAY_CONFIG_PATH}" ]] || {
+        printf '[]'
+        return 0
+    }
+
+    managed_tags="$(jq -c -s '
+        [ .[]
+          | (.inbounds // [])[]
+          | select(.tag != null and .tag != "")
+          | .tag
+        ] | unique
+    ' "${SCRIPT_XRAY_DIR}"/*.json 2>/dev/null || printf '[]')"
+    [[ -n "${managed_tags}" ]] || managed_tags='[]'
+
+    jq -c --argjson managed "${managed_tags}" '
+        def is_template_tag:
+            ((.tag // "") as $t
+             | ($managed | index($t)) != null
+               or (($t | test("-ipv6$")) and (($managed | index($t | sub("-ipv6$"; ""))) != null)));
+        [ (.inbounds // [])[]
+          | select(((.listen // "") | startswith("/")) | not)
+          | select(is_template_tag | not)
+        ]
+    ' "${XRAY_CONFIG_PATH}" 2>/dev/null || printf '[]'
+}
+
+# =============================================================================
 # 函数名称: xray_socket_inbounds
 # 功能描述: 读取现有 Xray 配置中所有以 unix socket 监听的入站，
 #           输出 jq 数组 (tag / listen / port / rawSettings)。
@@ -945,6 +996,7 @@ function handler_xray_config() {
     local WARP_STATUS='0'
     local STATS_STATUS='1'
     local SOCKET_INBOUNDS='[]'
+    local EXTRA_INBOUNDS='[]'
     local template=''
     local container_ip=''
     local title=''
@@ -965,8 +1017,27 @@ function handler_xray_config() {
     STATS_STATUS="$(cfg 'system.stats' '1')"
     [[ "${STATS_STATUS}" == '0' ]] || STATS_STATUS='1'
 
-    # 先记录当前配置里的 socket 监听，稍后渲染完再还原
+    # SNI 模式端口固定为 443 (Nginx 固定监听 IPv4+IPv6 443)，清理历史遗留端口配置
+    if [[ "${CONFIG_TAG,,}" == 'sni' ]]; then
+        if [[ "${XRAY_PORT}" != '443' || -n "${XRAY_PORT6}" ]]; then
+            XRAY_PORT='443'
+            XRAY_PORT6=''
+            cfg_set '.xray.port = 443 | del(.xray.port6)'
+            persist_script_config || _error "failed to persist script config"
+            refresh_cfg_snapshot
+        fi
+    fi
+
+    # 历史/手工配置里可能残留非法 port6，忽略它避免 jq --argjson 报错
+    if [[ -n "${XRAY_PORT6}" ]]; then
+        if [[ ! "${XRAY_PORT6}" =~ ^[0-9]+$ ]] || ((XRAY_PORT6 < 1 || XRAY_PORT6 > 65535)); then
+            XRAY_PORT6=''
+        fi
+    fi
+
+    # 先记录当前配置里的 socket 监听与其它额外入站，稍后渲染完再还原/合并
     SOCKET_INBOUNDS="$(xray_socket_inbounds)"
+    EXTRA_INBOUNDS="$(xray_extra_inbounds)"
 
     template="${SCRIPT_XRAY_DIR}/${CONFIG_TAG}.json"
     [[ -f "${template}" ]] || _error "xray template not found: ${template}"
@@ -1073,7 +1144,8 @@ function handler_xray_config() {
     # IPv6 端口:
     #   与 IPv4 相同 -> 主入站改为 :: 双栈
     #   与 IPv4 不同 -> 追加一个 :: 监听的入站副本
-    if [[ -n "${XRAY_PORT6}" && "${XRAY_PORT6}" != 'null' ]]; then
+    #   SNI 模式由 Nginx 固定监听 443，Xray 入站是 unix socket，不套用端口逻辑
+    if [[ "${CONFIG_TAG,,}" != 'sni' && -n "${XRAY_PORT6}" && "${XRAY_PORT6}" != 'null' ]]; then
         XRAY_CONFIG="$(printf '%s' "${XRAY_CONFIG}" | jq --argjson port6 "${XRAY_PORT6}" --argjson port "${XRAY_PORT}" '
             ([ (.inbounds // [])[]
                | select((.protocol // "") == "vless")
@@ -1090,8 +1162,22 @@ function handler_xray_config() {
         _info "${title}: ::${XRAY_PORT6}"
     fi
 
+    # 合并原有的其它额外入站 (例如 NAT 机上的 IPv4 映射端口或手工入站)
+    if [[ "${EXTRA_INBOUNDS}" != '[]' ]]; then
+        XRAY_CONFIG="$(printf '%s' "${XRAY_CONFIG}" | jq --argjson extra "${EXTRA_INBOUNDS}" \
+            '.inbounds += $extra')" || _error "failed to preserve extra inbounds"
+        i18n_fill title "${CUR_FILE}.xray.extra_inbounds_kept"
+        _info "${title}: $(printf '%s' "${EXTRA_INBOUNDS}" | jq 'length')"
+    fi
+
     mkdir -p "$(dirname "${XRAY_CONFIG_PATH}")" || _error "failed to create xray config dir"
-    printf '%s\n' "${XRAY_CONFIG}" >"${XRAY_CONFIG_PATH}" || _error "failed to write xray config"
+    local _xray_tmp=''
+    _xray_tmp="$(mktemp "${XRAY_CONFIG_PATH}.XXXXXX" 2>/dev/null)" || _xray_tmp="$(mktemp "${TMPDIR:-/tmp}/xray-config.XXXXXX")" || _error "failed to create temp xray config"
+    printf '%s\n' "${XRAY_CONFIG}" >"${_xray_tmp}" || { rm -f "${_xray_tmp}"; _error "failed to write xray config"; }
+    if cmd_exists 'xray'; then
+        xray run -test -config "${_xray_tmp}" >/dev/null 2>&1 || { rm -f "${_xray_tmp}"; _error "xray config validation failed"; }
+    fi
+    mv -f "${_xray_tmp}" "${XRAY_CONFIG_PATH}" || { rm -f "${_xray_tmp}"; _error "failed to write xray config"; }
 
     # 同步规则回脚本配置
     SCRIPT_CONFIG="$(printf '%s' "${SCRIPT_CONFIG}" | jq --argjson rules "$(printf '%s' "${XRAY_CONFIG}" | jq -c '.routing.rules')" '.rules = $rules')"
@@ -1121,12 +1207,24 @@ function handler_read_xray_config() {
         exec_read 'block-ad'
     fi
 
-    exec_read 'port'
+    case "${CONFIG_TAG,,}" in
+    sni)
+        # SNI 模式由 Nginx 固定监听 IPv4+IPv6 443，Xray 入站只监听 unix socket，
+        # 不询问也不保存 port / port6，避免与 Nginx 实际监听不一致
+        CONFIG_DATA['port']='443'
+        CONFIG_DATA['port6']=''
+        ;;
+    *)
+        exec_read 'port'
 
-    # 检测到公网 IPv6 时, 允许为 IPv6 单独设置端口 (NAT 机常见: IPv4 用映射端口, IPv6 保持 443)
-    if has_public_ipv6; then
-        exec_read 'port6'
-    fi
+        # 检测到公网 IPv6 时, 允许为 IPv6 单独设置端口 (NAT 机常见: IPv4 用映射端口, IPv6 保持 443)
+        if has_public_ipv6; then
+            exec_read 'port6'
+        else
+            CONFIG_DATA['port6']=''
+        fi
+        ;;
+    esac
 
     case "${CONFIG_TAG,,}" in
     vision | xhttp | fallback | sni) exec_read 'uuid' ;;
@@ -1544,8 +1642,14 @@ function handler_change_share_address() {
 function handler_change_xray_port() {
     local XRAY_PORT='443'
     local CONFIG_TAG=''
+    local msg=''
 
     CONFIG_TAG="$(cfg 'xray.tag')"
+    if [[ "${CONFIG_TAG,,}" == 'sni' ]]; then
+        i18n_fill msg "${CUR_FILE}.sni.port_fixed"
+        _error "${msg}"
+    fi
+
     exec_read 'port'
 
     XRAY_PORT="${CONFIG_DATA['port']:-${XRAY_PORT}}"
@@ -1853,64 +1957,108 @@ function handler_ipv6_listen_summary() {
     tag="$(ipv6_listener_tag)"
     [[ -n "${tag}" ]] || return 0
 
-    jq -r --arg tag "${tag}" '
-        [ .inbounds[] | select(.tag == $tag) ][0]
-        | if . == null then ""
-          else "\(.listen // "-"):\(.port // "-")" end' "${XRAY_CONFIG_PATH}" 2>/dev/null
+    jq -r --arg tag "${tag}" --arg ipv6_tag "${tag}-ipv6" '
+        ([ .inbounds[] | select(.tag == $tag) ][0]) as $main
+        | ([ .inbounds[] | select(.tag == $ipv6_tag) ][0]) as $v6
+        | if $main == null and $v6 == null then ""
+          elif $v6 == null then "\($main.listen // "-"):\($main.port // "-")"
+          elif $main == null then "\($v6.listen // "-"):\($v6.port // "-")"
+          else "\($main.listen // "-"):\($main.port // "-") / \($v6.listen // "-"):\($v6.port // "-")"
+          end' "${XRAY_CONFIG_PATH}" 2>/dev/null
 }
 
 # =============================================================================
 # 函数名称: handler_ipv6_deploy
 # 功能描述: IPv6 一键部署。只调整入站监听方式，不重新生成密钥，不重渲染整份配置。
 #           配置先校验后替换，xray 启动失败时自动回滚。
+#           支持 .xray.port6:
+#             - 未设置/与主端口相同: 主入站 listen=:: (双栈共用端口)
+#             - 与主端口不同: 主入站保持 IPv4 0.0.0.0，追加/更新 <tag>-ipv6
+#               入站监听 :::port6，实现 IPv4/IPv6 独立端口
+#           SNI 模式由 Nginx 固定监听 IPv4/IPv6 443，Xray 只有 unix socket 入站，
+#           不执行该部署。
 # 参数:
-#   $1: dual-双栈 (::) / v6-仅 IPv6 (::) / default-恢复模板监听
+#   $1: dual-双栈 / v6-IPv6 优先 (::) / default-恢复模板监听
 # =============================================================================
 function handler_ipv6_deploy() {
     local mode="${1:-dual}"
+    local config_tag=''
     local tag=''
+    local ipv6_tag=''
     local listen=''
     local port=''
+    local port6=''
     local backup=''
     local tmp=''
     local title=''
+    local msg=''
+    local separate=0
     local ok=0
+
+    config_tag="$(cfg 'xray.tag')"
+    if [[ "${config_tag,,}" == 'sni' ]]; then
+        i18n_fill msg "${CUR_FILE}.sni.ipv6_disabled"
+        _error "${msg}"
+    fi
 
     [[ -f "${XRAY_CONFIG_PATH}" ]] || _error "xray config not found: ${XRAY_CONFIG_PATH}"
 
     tag="$(ipv6_listener_tag)"
     [[ -n "${tag}" ]] || _error "no proxy inbound found in xray config"
+    ipv6_tag="${tag}-ipv6"
+
+    port="$(jq -r --arg tag "${tag}" '(.inbounds[] | select(.tag == $tag) | .port) // empty' "${XRAY_CONFIG_PATH}" 2>/dev/null | head -n 1)"
+    [[ -n "${port}" ]] || port="$(cfg 'xray.port' '443')"
+    port6="$(cfg 'xray.port6')"
+    if [[ ! "${port6}" =~ ^[0-9]+$ ]] || ((port6 < 1 || port6 > 65535)); then
+        port6=''
+    fi
+    if [[ -n "${port6}" && "${port6}" != "${port}" ]]; then
+        separate=1
+    fi
 
     backup="$(mktemp "${TMPDIR:-/tmp}/xray-ipv6.XXXXXX")" || _error "failed to create temp file"
     cp -f "${XRAY_CONFIG_PATH}" "${backup}" || _error "failed to backup xray config"
 
     case "${mode}" in
     default)
-        # 恢复模板监听: 只把 listen 还原为协议模板里的值
+        # 恢复模板监听: 只把 listen 还原为协议模板里的值，并移除脚本生成的 IPv6 副本
         listen="$(jq -r --arg tag "$(cfg 'xray.tag')" \
             '.inbounds[] | select((.tag | ascii_downcase) == ($tag | ascii_downcase)) | .listen // empty' \
             "${SCRIPT_XRAY_DIR}/$(cfg 'xray.tag').json" 2>/dev/null | head -n 1)"
         [[ -n "${listen}" ]] || listen='0.0.0.0'
         tmp="$(mktemp "${TMPDIR:-/tmp}/xray-ipv6-new.XXXXXX")" || _error "failed to create temp file"
-        jq --arg tag "${tag}" --arg listen "${listen}" \
-            '.inbounds |= map(if .tag == $tag then .listen = $listen else . end)' \
+        jq --arg tag "${tag}" --arg ipv6_tag "${ipv6_tag}" --arg listen "${listen}" \
+            '.inbounds |= (map(if .tag == $tag then .listen = $listen else . end)
+                           | map(select(.tag != $ipv6_tag)))' \
             "${backup}" >"${tmp}" || _error "failed to render xray config"
         ;;
     dual | v6)
-        listen='::'
         tmp="$(mktemp "${TMPDIR:-/tmp}/xray-ipv6-new.XXXXXX")" || _error "failed to create temp file"
-        jq --arg tag "${tag}" --arg listen "${listen}" \
-            '.inbounds |= map(if .tag == $tag then .listen = $listen else . end)' \
-            "${backup}" >"${tmp}" || _error "failed to render xray config"
+        if [[ "${separate}" == '1' ]]; then
+            jq --arg tag "${tag}" --arg ipv6_tag "${ipv6_tag}" --argjson port6 "${port6}" '
+                (.inbounds[] | select(.tag == $tag)) as $main
+                | .inbounds |= (
+                    map(
+                        if .tag == $tag then .listen = "0.0.0.0"
+                        elif .tag == $ipv6_tag then .listen = "::" | .port = $port6
+                        else . end
+                    )
+                    | if (map(.tag == $ipv6_tag) | any) then .
+                      else . + [ ($main | .tag = $ipv6_tag | .listen = "::" | .port = $port6) ] end
+                )' "${backup}" >"${tmp}" || _error "failed to render xray config"
+        else
+            jq --arg tag "${tag}" --arg ipv6_tag "${ipv6_tag}" '
+                .inbounds |= (map(if .tag == $tag then .listen = "::" else . end)
+                              | map(select(.tag != $ipv6_tag)))' \
+                "${backup}" >"${tmp}" || _error "failed to render xray config"
+        fi
         ;;
     *)
         rm -f "${backup}"
         _error "unknown ipv6 deploy mode: ${mode}"
         ;;
     esac
-
-    port="$(jq -r --arg tag "${tag}" '(.inbounds[] | select(.tag == $tag) | .port) // empty' "${tmp}" 2>/dev/null)"
-    [[ -n "${port}" ]] || port="$(cfg 'xray.port' '443')"
 
     if ! xray -test -c "${tmp}" >/dev/null 2>&1; then
         rm -f "${tmp}" "${backup}"
@@ -1950,7 +2098,7 @@ function handler_ipv6_deploy() {
     persist_script_config || _warn "failed to persist script config (share address unchanged)"
 
     i18n_fill title "${CUR_FILE}.ipv6.deployed"
-    _info "${title}: ${tag} -> ${listen}:${port}"
+    _info "${title}: ${tag} -> $(handler_ipv6_listen_summary)"
     handler_share
 }
 
@@ -1979,7 +2127,7 @@ function stats_write_config() {
     local tmp=''
 
     [[ -f "${XRAY_CONFIG_PATH}" ]] || return 1
-    tmp="$(mktemp "${TMPDIR:-/tmp}/xray-config.XXXXXX")" || return 1
+    tmp="$(mktemp "${XRAY_CONFIG_PATH}.XXXXXX" 2>/dev/null)" || tmp="$(mktemp "${TMPDIR:-/tmp}/xray-config.XXXXXX")" || return 1
 
     if ! jq --argjson stats "${value}" "${STATS_JQ_DEF}"' _stats($stats)' \
         "${XRAY_CONFIG_PATH}" >"${tmp}" 2>/dev/null; then
@@ -1987,12 +2135,11 @@ function stats_write_config() {
         return 1
     fi
 
-    # 覆盖写回原文件，保留 inode 与权限
-    cat "${tmp}" >"${XRAY_CONFIG_PATH}" || {
+    # 原子替换，避免中途退出留下截断配置
+    mv -f "${tmp}" "${XRAY_CONFIG_PATH}" || {
         rm -f "${tmp}"
         return 1
     }
-    rm -f "${tmp}"
     return 0
 }
 
@@ -2223,7 +2370,13 @@ function handler_warp() {
 
     cfg_set '.xray.warp = $warp' --argjson warp "${WARP_STATUS}"
     persist_script_config || _error "failed to persist script config"
-    printf '%s\n' "${XRAY_CONFIG}" >"${XRAY_CONFIG_PATH}" || _error "failed to write xray config"
+    local _xray_tmp=''
+    _xray_tmp="$(mktemp "${XRAY_CONFIG_PATH}.XXXXXX" 2>/dev/null)" || _xray_tmp="$(mktemp "${TMPDIR:-/tmp}/xray-config.XXXXXX")" || _error "failed to create temp xray config"
+    printf '%s\n' "${XRAY_CONFIG}" >"${_xray_tmp}" || { rm -f "${_xray_tmp}"; _error "failed to write xray config"; }
+    if cmd_exists 'xray'; then
+        xray run -test -config "${_xray_tmp}" >/dev/null 2>&1 || { rm -f "${_xray_tmp}"; _error "xray config validation failed"; }
+    fi
+    mv -f "${_xray_tmp}" "${XRAY_CONFIG_PATH}" || { rm -f "${_xray_tmp}"; _error "failed to write xray config"; }
 }
 
 function handler_reset_warp() {
@@ -2245,15 +2398,19 @@ function handler_reset_warp() {
 function handler_nginx_install() {
     local NGINX_VERSION=''
 
+    # 分步可重入：中途退出后重跑可补齐缺失步骤，不因 nginx 二进制已存在而跳过
     if ! cmd_exists 'nginx'; then
         bash "${NGINX_PATH}" --install --brotli || _error "nginx install failed"
-        handler_ssl_install || _error "ssl install failed during nginx setup"
-        handler_nginx_config || _error "nginx config apply failed"
-        NGINX_VERSION="$(nginx -V 2>&1 | grep "^nginx version:.*" | cut -d / -f 2)"
-        [[ -n "${NGINX_VERSION}" ]] || _error "failed to detect nginx version"
-        cfg_set '.nginx.version = $version' --arg version "${NGINX_VERSION}"
-        persist_script_config || _error "failed to persist nginx version"
     fi
+    cmd_exists 'nginx' || _error "nginx binary missing after install"
+
+    handler_ssl_install || _error "ssl install failed during nginx setup"
+    handler_nginx_config || _error "nginx config apply failed"
+
+    NGINX_VERSION="$(nginx -V 2>&1 | grep "^nginx version:.*" | cut -d / -f 2)"
+    [[ -n "${NGINX_VERSION}" ]] || _error "failed to detect nginx version"
+    cfg_set '.nginx.version = $version' --arg version "${NGINX_VERSION}"
+    persist_script_config || _error "failed to persist nginx version"
 }
 
 function handler_nginx_update() {
@@ -2315,11 +2472,10 @@ function handler_ssl_install() {
     local CA_EMAIL=''
     local CA_SERVER=''
 
-    if [[ ! -e "${ACME_PATH}" ]]; then
-        CA_EMAIL="$(cfg 'nginx.ca')"
-        CA_SERVER="$(cfg 'nginx.ca_server' 'zerossl')"
-        exec_ssl '--install' "--email=${CA_EMAIL}" "--ca=${CA_SERVER}" || exit 1
-    fi
+    # 幂等/可重入: acme.sh 存在但上次中断导致未设默认 CA/未开自动升级时也能补齐
+    CA_EMAIL="$(cfg 'nginx.ca')"
+    CA_SERVER="$(cfg 'nginx.ca_server' 'zerossl')"
+    exec_ssl '--install' "--email=${CA_EMAIL}" "--ca=${CA_SERVER}" || exit 1
 }
 
 # =============================================================================
@@ -2422,21 +2578,46 @@ function handler_renew_ssl() {
 function handler_nginx_config() {
     local CA_SERVER=''
     local item=''
+    local tmp_conf=''
+    local backup_conf="${NGINX_CONFIG_DIR}/nginx.conf.pre-xscript.bak"
 
     ensure_nginx_support_files || return 1
-    mkdir -pv "${NGINX_CONFIG_DIR}/sites-enabled" || return 1
+    mkdir -pv "${NGINX_CONFIG_DIR}/sites-enabled" "${NGINX_CONFIG_DIR}/modules-enabled" || return 1
 
-    if [[ -f "${NGINX_CONFIG_DIR}/nginx.conf" ]]; then
-        mv "${NGINX_CONFIG_DIR}/nginx.conf" "${NGINX_CONFIG_DIR}/default.conf.bak" || return 1
-    fi
-
+    # 先同步支持文件/非主配置文件(幂等)，最后再原子替换 nginx.conf，避免主配置与依赖文件不一致
     for item in "${CONFIG_DIR}/nginx/conf/"*; do
         [[ -f "${item}" ]] || continue
+        [[ "$(basename "${item}")" == 'nginx.conf' ]] && continue
         cp -af "${item}" "${NGINX_CONFIG_DIR}/" || return 1
     done
 
+    tmp_conf="$(mktemp "${NGINX_CONFIG_DIR}/nginx.conf.XXXXXX" 2>/dev/null)" || tmp_conf="$(mktemp "${TMPDIR:-/tmp}/nginx.conf.XXXXXX")" || return 1
+    cp -f "${CONFIG_DIR}/nginx/conf/nginx.conf" "${tmp_conf}" || { rm -f "${tmp_conf}"; return 1; }
+
     CA_SERVER="$(cfg 'nginx.ca_server' 'zerossl')"
-    handler_update_ocsp_config "${CA_SERVER}" || return 1
+    case "${CA_SERVER,,}" in
+    letsencrypt)
+        sed -i -E 's|^([[:space:]]*)ssl_stapling([[:space:]]+on;)|\1# ssl_stapling\2|' "${tmp_conf}"
+        sed -i -E 's|^([[:space:]]*)ssl_stapling_verify([[:space:]]+on;)|\1# ssl_stapling_verify\2|' "${tmp_conf}"
+        ;;
+    *)
+        sed -i -E 's|^([[:space:]]*)#([[:space:]]*)ssl_stapling([[:space:]]+on;)|\1ssl_stapling\3|' "${tmp_conf}"
+        sed -i -E 's|^([[:space:]]*)#([[:space:]]*)ssl_stapling_verify([[:space:]]+on;)|\1ssl_stapling_verify\3|' "${tmp_conf}"
+        ;;
+    esac
+
+    if cmd_exists 'nginx'; then
+        nginx -t -c "${tmp_conf}" >/dev/null 2>&1 || { rm -f "${tmp_conf}"; return 1; }
+    fi
+
+    if [[ -f "${NGINX_CONFIG_DIR}/nginx.conf" ]]; then
+        cp -f "${NGINX_CONFIG_DIR}/nginx.conf" "${backup_conf}" || { rm -f "${tmp_conf}"; return 1; }
+    fi
+
+    mv -f "${tmp_conf}" "${NGINX_CONFIG_DIR}/nginx.conf" || {
+        cp -f "${tmp_conf}" "${NGINX_CONFIG_DIR}/nginx.conf" || { rm -f "${tmp_conf}"; return 1; }
+        rm -f "${tmp_conf}"
+    }
 }
 
 # =============================================================================

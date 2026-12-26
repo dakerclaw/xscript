@@ -55,6 +55,7 @@ PRIVATE_KEY=''
 PUBLIC_KEY=''
 SHORT_IDS=()
 IPV6_HOST=''
+STACK_MODE='' # 监听协议栈: dual-双栈 / v4-仅 IPv4 / v6-仅 IPv6
 PREVIOUS_INSTALL='n'
 PREV_LISTEN=''
 EXTRA_INBOUNDS='[]'
@@ -262,18 +263,45 @@ function ask_port() {
     ok "监听端口: ${PORT}"
 }
 
-# 检测到 IPv6 时才询问 IPv6 端口。
+# 有公网 IPv6 时让用户显式选择监听协议栈。
+function ask_stack() {
+    local input=''
+
+    while true; do
+        input="$(ask '请选择监听协议栈: 1) IPv4+IPv6 双栈 (默认) 2) 仅 IPv4 3) 仅 IPv6 [1]: ' '1')"
+        input="${input,,}"
+        case "${input}" in
+        1 | dual | dual-stack) STACK_MODE='dual'; break ;;
+        2 | v4 | ipv4) STACK_MODE='v4'; break ;;
+        3 | v6 | ipv6) STACK_MODE='v6'; break ;;
+        esac
+        err '请输入 1、2 或 3'
+    done
+
+    case "${STACK_MODE}" in
+    dual) ok '监听协议栈: IPv4+IPv6 双栈' ;;
+    v4) ok '监听协议栈: 仅 IPv4' ;;
+    v6) ok '监听协议栈: 仅 IPv6（监听 ::，不生成 IPv4 入站）' ;;
+    esac
+}
+
+# 检测到 IPv6 时才询问 IPv6 端口；留空表示与 IPv4 共用端口（单个 :: 双栈）。
 # NAT 服务器常见做法: IPv4 用映射端口, IPv6 保持 443, 两者分别监听。
 function ask_port6() {
     local input=''
 
     while true; do
-        input="$(ask "请输入 IPv6 监听端口 [443]: " '443')"
+        input="$(ask "请输入 IPv6 监听端口 (1-65535，留空则与 IPv4 共用 ${PORT}，使用单个 :: 双栈): " '')"
+        if [[ -z "${input}" ]]; then
+            PORT6=''
+            info "IPv6 与 IPv4 共用端口 ${PORT}，将使用双栈监听 ::"
+            return 0
+        fi
         if [[ "${input}" =~ ^[0-9]+$ ]] && ((input >= 1 && input <= 65535)); then
             PORT6="${input}"
             break
         fi
-        err '端口必须是 1-65535 之间的整数，请重新输入'
+        err '端口必须是 1-65535 之间的整数，留空则与 IPv4 共用，请重新输入'
     done
 
     if [[ "${PORT6}" == "${PORT}" ]]; then
@@ -760,13 +788,18 @@ function write_config() {
         # 重跑时沿用原有监听地址, 不因本次 IPv6 检测结果而改变
         # (原配置可能是 :: 双栈, 若某次检测失败会被误改成仅 IPv4)
         inbounds="$(render_inbound 'vless-reality-vision' "${PREV_LISTEN}" "${PORT}" "${short_json}")"
-    elif [[ -n "${IPV6_HOST}" && -n "${PORT6}" && "${PORT6}" != "${PORT}" ]]; then
-        # 双栈且端口不同: IPv4 与 IPv6 分别监听 (NAT 服务器常见)
-        inbounds="$(render_inbound 'vless-reality-vision' '0.0.0.0' "${PORT}" "${short_json}"),
-$(render_inbound 'vless-reality-vision-ipv6' '::' "${PORT6}" "${short_json}")"
-    elif [[ -n "${IPV6_HOST}" ]]; then
-        # 有 IPv6 且端口相同: 一个 :: 入站同时接收 IPv4 与 IPv6
+    elif [[ "${STACK_MODE}" == 'v6' ]]; then
+        # 仅 IPv6: 单个 :: 入站, 不生成 IPv4 入站
         inbounds="$(render_inbound 'vless-reality-vision' '::' "${PORT}" "${short_json}")"
+    elif [[ "${STACK_MODE}" == 'dual' ]]; then
+        if [[ -n "${PORT6}" && "${PORT6}" != "${PORT}" ]]; then
+            # 双栈且端口不同: IPv4 与 IPv6 分别监听 (NAT 服务器常见)
+            inbounds="$(render_inbound 'vless-reality-vision' '0.0.0.0' "${PORT}" "${short_json}"),
+$(render_inbound 'vless-reality-vision-ipv6' '::' "${PORT6}" "${short_json}")"
+        else
+            # 双栈共用端口: 一个 :: 入站同时接收 IPv4 与 IPv6
+            inbounds="$(render_inbound 'vless-reality-vision' '::' "${PORT}" "${short_json}")"
+        fi
     else
         inbounds="$(render_inbound 'vless-reality-vision' '0.0.0.0' "${PORT}" "${short_json}")"
     fi
@@ -939,7 +972,7 @@ function show_result() {
     host4="$(get_public_host)"
     host6="${IPV6_HOST}"
 
-    # 端口以实际写入的配置为准, 不能依赖变量:
+    # 端口与监听以实际写入的配置为准, 不能依赖变量:
     # 主入站可能是 IPv6:443, 而 IPv4 映射端口 10401 作为额外入站存在
     if cmd_exists 'jq' && [[ -f "${CONFIG_PATH}" ]]; then
         port4="$(jq -r '
@@ -955,21 +988,35 @@ function show_result() {
               | select((.listen // "") | contains(":")) ]
             | (.[0].port // empty)' "${CONFIG_PATH}" 2>/dev/null)"
     fi
-    # 单个 :: 双栈入站同时服务 IPv4 与 IPv6
-    [[ -n "${port4}" ]] || port4="${port6}"
-    [[ -n "${port6}" ]] || port6="${port4}"
-    port4="${port4:-${PORT}}"
-    port6="${port6:-${PORT6:-${PORT}}}"
+    # 单个 :: 双栈入站同时服务 IPv4 与 IPv6 (仅 IPv6 模式不生成 IPv4 链接)
+    if [[ -n "${port6}" && -z "${port4}" && "${STACK_MODE}" != 'v6' ]]; then
+        port4="${port6}"
+    fi
+    # 配置读取失败时按本次选择回退 (不回退生成不存在协议的监听)
+    if [[ -z "${port4}" && -z "${port6}" ]]; then
+        if [[ "${STACK_MODE}" == 'v6' ]]; then
+            port6="${PORT}"
+        elif [[ "${STACK_MODE}" == 'dual' ]]; then
+            port6="${PORT6:-${PORT}}"
+            port4="${PORT}"
+        else
+            port4="${PORT}"
+        fi
+    fi
+
+    # 没有对应协议的监听时不要输出该协议的地址与链接
+    [[ -n "${port4}" ]] || host4=''
+    [[ -n "${port6}" ]] || host6=''
 
     # 没有 IPv4 时不要在链接里留下占位地址，优先使用 IPv6
-    [[ "${host4}" == 'YOUR_SERVER_IP' && -n "${host6}" ]] && host4=''
+    [[ "${host4}" == 'YOUR_SERVER_IP' && -n "${host6}" && -n "${port6}" ]] && host4=''
 
-    [[ -n "${host4}" ]] && link4="$(build_share_link "$(bracket_host "${host4}")" "${port4}")"
-    [[ -n "${host6}" ]] && link6="$(build_share_link "$(bracket_host "${host6}")" "${port6}")"
+    [[ -n "${host4}" && -n "${port4}" ]] && link4="$(build_share_link "$(bracket_host "${host4}")" "${port4}")"
+    [[ -n "${host6}" && -n "${port6}" ]] && link6="$(build_share_link "$(bracket_host "${host6}")" "${port6}")"
 
     if [[ -z "${link4}" && -z "${link6}" ]]; then
         host4='YOUR_SERVER_IP'
-        link4="$(build_share_link "${host4}" "${port4}")"
+        link4="$(build_share_link "${host4}" "${port4:-${port6:-${PORT}}}")"
     fi
 
     cat >"${SHARE_PATH}" <<EOF
@@ -995,8 +1042,8 @@ EOF
     echo '==================== 安装完成 ===================='
     printf '地址(IPv4)  : %s\n' "${host4:-无}"
     printf '地址(IPv6)  : %s\n' "${host6:-无}"
-    printf '端口        : %s\n' "${port4}"
-    if [[ -n "${host6}" && "${port6}" != "${port4}" ]]; then
+    [[ -n "${port4}" ]] && printf '端口        : %s\n' "${port4}"
+    if [[ -n "${host6}" && -n "${port6}" && "${port6}" != "${port4}" ]]; then
         printf '端口(IPv6)  : %s\n' "${port6}"
     fi
     printf '协议        : VLESS\n'
@@ -1022,7 +1069,11 @@ EOF
 
     echo '--------------------------------------------------'
     printf '分享信息已保存到: %s\n' "${SHARE_PATH}"
-    printf '请确保防火墙/安全组已放行 TCP %s 端口。\n' "${PORT}"
+    if [[ -n "${port4}" && -n "${port6}" && "${port6}" != "${port4}" ]]; then
+        printf '请确保防火墙/安全组已放行 TCP %s 与 %s 端口。\n' "${port4}" "${port6}"
+    else
+        printf '请确保防火墙/安全组已放行 TCP %s 端口。\n' "${port4:-${port6:-${PORT}}}"
+    fi
     echo '如果服务器位于 NAT 或端口映射之后，请把链接中的地址换成实际公网地址。'
     echo '=================================================='
 }
@@ -1050,7 +1101,12 @@ function main() {
         info '未检测到可复用的旧安装，进入手动配置'
         ask_target
         ask_port
-        [[ -n "${IPV6_HOST}" ]] && ask_port6
+        if [[ -n "${IPV6_HOST}" ]]; then
+            ask_stack
+            [[ "${STACK_MODE}" == 'dual' ]] && ask_port6
+        else
+            STACK_MODE='v4'
+        fi
         ask_uuid
         ask_short_ids
     fi
