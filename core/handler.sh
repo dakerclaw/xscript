@@ -68,6 +68,9 @@ def _stats($s):
        | .policy.system.statsOutboundDownlink = false
    end);'
 
+# 出站禁止访问的私有/保留地址 (防回环与 SSRF，不依赖 geoip.dat)
+readonly XRAY_PRIVATE_IPS_JSON='["0.0.0.0/8","10.0.0.0/8","100.64.0.0/10","127.0.0.0/8","169.254.0.0/16","172.16.0.0/12","192.0.0.0/24","192.0.2.0/24","192.168.0.0/16","198.18.0.0/15","198.51.100.0/24","203.0.113.0/24","224.0.0.0/4","240.0.0.0/4","::/128","::1/128","::/96","64:ff9b::/96","64:ff9b:1::/48","100::/64","2001:db8::/32","fc00::/7","fe80::/10","ff00::/8"]'
+
 # --- 全局变量声明 ---
 declare SCRIPT_CONFIG='' # 脚本配置 JSON (运行时从文件加载，避免读写不一致)
 declare XRAY_CONFIG=''   # Xray 配置 JSON
@@ -979,6 +982,47 @@ function xray_socket_inbounds() {
 }
 
 # =============================================================================
+# 函数名称: xray_self_ips
+# 功能描述: 输出本机网卡全局地址、配置的分享地址 (IP 字面量) 与探测到的
+#           公网 IPv4 的 JSON 数组。出站访问这些地址会绕回本机服务, 需要拦截防回环。
+# =============================================================================
+function xray_self_ips() {
+    local ip=''
+    local address=''
+    local output=''
+
+    address="$(cfg 'xray.address')"
+    address="${address#[}"
+    address="${address%]}"
+
+    while IFS= read -r ip; do
+        ip="${ip//$'\r'/}"
+        [[ -n "${ip}" ]] || continue
+        if [[ "${ip}" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then
+            output+="${ip}"$'\n'
+        elif [[ "${ip}" == *:* && "${ip}" =~ ^[0-9a-fA-F:]+$ &&
+            "${ip}" != '::' && "${ip}" != '::1' ]]; then
+            output+="${ip}"$'\n'
+        fi
+    done < <(
+        if cmd_exists 'ip'; then
+            ip -4 addr show scope global 2>/dev/null | awk '/inet / {print $2}' | cut -d/ -f1
+            ip -6 addr show scope global 2>/dev/null | awk '/inet6/ {print $2}' | cut -d/ -f1
+        fi
+        if [[ -n "${address}" ]]; then
+            printf '%s\n' "${address}"
+        fi
+        # NAT 服务器的公网 IPv4 不在本机网卡上, 探测一次 (失败则忽略)
+        if cmd_exists 'curl'; then
+            curl -4 -fsSL --max-time 3 https://ipv4.icanhazip.com 2>/dev/null | tr -d '[:space:]'
+            printf '\n'
+        fi
+    )
+
+    printf '%s' "${output}" | jq -R -s 'split("\n") | map(select(length > 0)) | unique'
+}
+
+# =============================================================================
 # 函数名称: handler_xray_config
 # 功能描述: 生成 Xray 最终配置。
 #           修正: 单个 jq 完成模板替换；.rules 为 null 时不再报错；
@@ -997,6 +1041,7 @@ function handler_xray_config() {
     local STATS_STATUS='1'
     local SOCKET_INBOUNDS='[]'
     local EXTRA_INBOUNDS='[]'
+    local XRAY_SELF_IPS='[]'
     local template=''
     local container_ip=''
     local title=''
@@ -1038,6 +1083,7 @@ function handler_xray_config() {
     # 先记录当前配置里的 socket 监听与其它额外入站，稍后渲染完再还原/合并
     SOCKET_INBOUNDS="$(xray_socket_inbounds)"
     EXTRA_INBOUNDS="$(xray_extra_inbounds)"
+    XRAY_SELF_IPS="$(xray_self_ips)"
 
     template="${SCRIPT_XRAY_DIR}/${CONFIG_TAG}.json"
     [[ -f "${template}" ]] || _error "xray template not found: ${template}"
@@ -1056,6 +1102,8 @@ function handler_xray_config() {
         --argjson rulesCn "${XRAY_RULES_CN}" \
         --argjson rulesAd "${XRAY_RULES_AD}" \
         --argjson rules "${XRAY_RULES}" \
+        --argjson privateIps "${XRAY_PRIVATE_IPS_JSON}" \
+        --argjson selfIps "${XRAY_SELF_IPS}" \
         --argjson stats "${STATS_STATUS}" \
         "${STATS_JQ_DEF}"'
         # ---------- 入站参数替换 ----------
@@ -1111,6 +1159,24 @@ function handler_xray_config() {
                     .routing.rules += [{ruleTag: "ad-domain", domain: ["geosite:category-ads-all"], outboundTag: "block"}]
                  else . end)
            else . end)
+        # ---------- 防回环: 私有/保留网段 + 本机地址 ----------
+        | .routing.domainStrategy = "IPOnDemand"
+        | .routing.rules = (
+            (.routing.rules // [])
+            | map(select(((.ruleTag // "") != "private-ip") and ((.ruleTag // "") != "self-ip")))
+            | . as $r
+            | (
+                [{ruleTag: "private-ip", ip: $privateIps, outboundTag: "block"}]
+                + (if ($selfIps | length) > 0 then
+                       [{ruleTag: "self-ip", ip: $selfIps, outboundTag: "block"}]
+                   else [] end)
+              ) as $anti
+            | ([ $r | to_entries[] | select((.value.ruleTag // "") == "api") | .key ][0]) as $api_idx
+            | if $api_idx != null then $r[:$api_idx + 1] + $anti + $r[$api_idx + 1:]
+              else $anti + $r end
+          )
+        | (if any(.outbounds[]?; .tag == "block") then .
+           else .outbounds = ((.outbounds // []) + [{tag: "block", protocol: "blackhole"}]) end)
         ' "${template}")" || _error "failed to render xray config"
 
     # 保留手工设置的 unix socket 监听 (模板无法体现):

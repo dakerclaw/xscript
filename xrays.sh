@@ -43,6 +43,34 @@ readonly TARGET_POOL=(
     'www.sky.com'
 )
 
+# 出站禁止访问的私有/保留地址 (防回环与 SSRF，不依赖 geoip.dat)
+readonly BLOCK_PRIVATE_CIDRS=(
+    '0.0.0.0/8'
+    '10.0.0.0/8'
+    '100.64.0.0/10'
+    '127.0.0.0/8'
+    '169.254.0.0/16'
+    '172.16.0.0/12'
+    '192.0.0.0/24'
+    '192.0.2.0/24'
+    '192.168.0.0/16'
+    '198.18.0.0/15'
+    '198.51.100.0/24'
+    '203.0.113.0/24'
+    '224.0.0.0/4'
+    '240.0.0.0/4'
+    '::/128'
+    '::1/128'
+    '::/96'
+    '64:ff9b::/96'
+    '64:ff9b:1::/48'
+    '100::/64'
+    '2001:db8::/32'
+    'fc00::/7'
+    'fe80::/10'
+    'ff00::/8'
+)
+
 # --- 全局变量 ---------------------------------------------------------------
 OS=''
 OS_VERSION=''
@@ -55,6 +83,7 @@ PRIVATE_KEY=''
 PUBLIC_KEY=''
 SHORT_IDS=()
 IPV6_HOST=''
+PUBLIC_HOST4=''
 STACK_MODE='' # 监听协议栈: dual-双栈 / v4-仅 IPv4 / v6-仅 IPv6
 PREVIOUS_INSTALL='n'
 PREV_LISTEN=''
@@ -732,6 +761,51 @@ function short_ids_json() {
     printf '[%s]' "${output}"
 }
 
+# 把每行一个字符串转为 JSON 字符串数组 (仅用于 IP / CIDR)
+function json_array_from_lines() {
+    local item=''
+    local output=''
+
+    while IFS= read -r item; do
+        [[ -n "${item}" ]] || continue
+        output+="\"${item}\","
+    done
+
+    printf '[%s]' "${output%,}"
+}
+
+# 收集本机地址: 网卡全局地址与探测到的公网 IPv4/IPv6。
+# 出站访问这些地址会绕回本机服务, 甚至回到 Xray 自身形成回环。
+function collect_self_ips() {
+    local ip=''
+    local host4=''
+
+    host4="${PUBLIC_HOST4}"
+    if [[ -z "${host4}" ]]; then
+        host4="$(get_public_host)"
+    fi
+
+    {
+        if cmd_exists 'ip'; then
+            ip -4 addr show scope global 2>/dev/null |
+                awk '/inet / {print $2}' | cut -d/ -f1
+            ip -6 addr show scope global 2>/dev/null |
+                awk '/inet6/ {print $2}' | cut -d/ -f1
+        fi
+        [[ -n "${host4}" ]] && printf '%s\n' "${host4}"
+        [[ -n "${IPV6_HOST}" ]] && printf '%s\n' "${IPV6_HOST}"
+    } | while IFS= read -r ip; do
+        ip="${ip//$'\r'/}"
+        [[ -n "${ip}" ]] || continue
+        if [[ "${ip}" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then
+            printf '%s\n' "${ip}"
+        elif [[ "${ip}" == *:* && "${ip}" =~ ^[0-9a-fA-F:]+$ &&
+            "${ip}" != '::' && "${ip}" != '::1' ]]; then
+            printf '%s\n' "${ip}"
+        fi
+    done | awk 'NF && !seen[$0]++'
+}
+
 # 生成单个 VLESS + Vision + REALITY 入站 JSON
 # 参数: tag listen port short_json
 function render_inbound() {
@@ -776,6 +850,13 @@ EOF
 function write_config() {
     local short_json=''
     local inbounds=''
+    local private_json=''
+    local self_json=''
+    local routing_rules=''
+
+    if [[ -z "${PUBLIC_HOST4}" ]]; then
+        PUBLIC_HOST4="$(get_public_host)"
+    fi
 
     short_json="$(short_ids_json)"
     mkdir -p "${CONFIG_DIR}" || die '无法创建配置目录'
@@ -804,10 +885,33 @@ $(render_inbound 'vless-reality-vision-ipv6' '::' "${PORT6}" "${short_json}")"
         inbounds="$(render_inbound 'vless-reality-vision' '0.0.0.0' "${PORT}" "${short_json}")"
     fi
 
+    # 阻止出站访问私有/回环网段及本机地址, 杜绝代理流量绕回 Xray 自身
+    private_json="$(printf '%s\n' "${BLOCK_PRIVATE_CIDRS[@]}" | json_array_from_lines)"
+    self_json="$(collect_self_ips | json_array_from_lines)"
+    routing_rules="      {
+        \"ruleTag\": \"private-ip\",
+        \"ip\": ${private_json},
+        \"outboundTag\": \"block\"
+      }"
+    if [[ -n "${self_json}" && "${self_json}" != '[]' ]]; then
+        routing_rules+=",
+      {
+        \"ruleTag\": \"self-ip\",
+        \"ip\": ${self_json},
+        \"outboundTag\": \"block\"
+      }"
+    fi
+
     cat >"${CONFIG_PATH}" <<EOF
 {
   "log": {
     "loglevel": "warning"
+  },
+  "routing": {
+    "domainStrategy": "IPOnDemand",
+    "rules": [
+${routing_rules}
+    ]
   },
   "inbounds": [
 ${inbounds}
@@ -825,6 +929,10 @@ ${inbounds}
           "tcpUserTimeout": 10000
         }
       }
+    },
+    {
+      "protocol": "blackhole",
+      "tag": "block"
     }
   ]
 }
@@ -969,7 +1077,7 @@ function show_result() {
     local port4=''
     local port6=''
 
-    host4="$(get_public_host)"
+    host4="${PUBLIC_HOST4:-$(get_public_host)}"
     host6="${IPV6_HOST}"
 
     # 端口与监听以实际写入的配置为准, 不能依赖变量:
