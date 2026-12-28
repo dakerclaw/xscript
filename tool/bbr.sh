@@ -28,25 +28,48 @@ readonly AVAIL_PATH='/proc/sys/net/ipv4/tcp_available_congestion_control'
 readonly QDISC_PATH='/proc/sys/net/core/default_qdisc'
 
 function current_cc() {
-    tr -d '[:space:]' <"${CC_PATH}" 2>/dev/null
+    { tr -d '[:space:]' <"${CC_PATH}"; } 2>/dev/null
 }
 
 function current_qdisc() {
-    tr -d '[:space:]' <"${QDISC_PATH}" 2>/dev/null
+    { tr -d '[:space:]' <"${QDISC_PATH}"; } 2>/dev/null
+}
+
+function sysctl_path() {
+    printf '/proc/sys/%s' "$(printf '%s' "$1" | tr '.' '/')"
+}
+
+function sysctl_exists() {
+    [[ -e "$(sysctl_path "$1")" ]]
 }
 
 function sysctl_set() {
-    # 统一入口: 优先 sysctl，失败时直接写 /proc/sys
+    # 统一入口: 优先 sysctl，失败时直接写 /proc/sys；键不存在时静默跳过
     local key="$1"
     local value="$2"
     local path=''
+
+    path="$(sysctl_path "${key}")"
+    [[ -e "${path}" ]] || return 1
 
     if command -v sysctl >/dev/null 2>&1; then
         sysctl -q -w "${key}=${value}" >/dev/null 2>&1 && return 0
     fi
 
-    path="/proc/sys/$(printf '%s' "${key}" | tr '.' '/')"
-    printf '%s' "${value}" >"${path}" 2>/dev/null
+    { printf '%s' "${value}" >"${path}"; } 2>/dev/null
+}
+
+# 仅将当前内核提供的 sysctl 键写入配置，缺失的键记录到 SYSCTL_SKIPPED。
+function sysctl_conf_line() {
+    local key="$1"
+    local value="$2"
+
+    if sysctl_exists "${key}"; then
+        printf '%s = %s\n' "${key}" "${value}"
+        SYSCTL_WRITTEN=$((SYSCTL_WRITTEN + 1))
+    else
+        SYSCTL_SKIPPED="${SYSCTL_SKIPPED:+${SYSCTL_SKIPPED} }${key}"
+    fi
 }
 
 function status() {
@@ -56,7 +79,7 @@ function status() {
 
     cc="$(current_cc)"
     qdisc="$(current_qdisc)"
-    avail="$(tr -s '[:space:]' ' ' <"${AVAIL_PATH}" 2>/dev/null | sed 's/^ //; s/ $//')"
+    avail="$({ tr -s '[:space:]' ' ' <"${AVAIL_PATH}"; } 2>/dev/null | sed 's/^ //; s/ $//')"
 
     printf 'congestion_control : %s\n' "${cc:-unknown}"
     printf 'default_qdisc      : %s\n' "${qdisc:-unknown}"
@@ -90,33 +113,54 @@ function bbr_available() {
 #           独立于 BBR: 即使内核不支持 bbr, 缓冲区调优依然有效。
 # =============================================================================
 function tune_buffers() {
-    cat >"${TCP_CONF}" <<'EOF' || return 1
-# Managed by xscript: TCP buffer tuning for high-latency proxy links
-# 高延迟链路(如 CN->US, RTT 约 200ms)需要更大窗口才能跑满带宽
-
-# 缓冲区上限: 默认 208KB -> 16MB
-# 注意: 若不放开 rmem_max/wmem_max, 下面 tcp_rmem/wmem 的大值不会生效
-net.core.rmem_max = 16777216
-net.core.wmem_max = 16777216
-
-net.ipv4.tcp_rmem = 4096 131072 16777216
-net.ipv4.tcp_wmem = 4096 65536 16777216
-
-# 突发报文缓冲, 降低瞬时丢包
-net.core.netdev_max_backlog = 5000
-
-# TCP Fast Open: 3 = 客户端 + 服务端 (默认 1 仅客户端)
-net.ipv4.tcp_fastopen = 3
-
-# 空闲后不重置拥塞窗口, 保持长连接速率
-net.ipv4.tcp_slow_start_after_idle = 0
-
-# MTU 探测, 应对路径 MTU 不一致导致的卡顿
-net.ipv4.tcp_mtu_probing = 1
-EOF
-
+    local tmp="${TCP_CONF}.tmp.$$"
     local key=''
     local value=''
+    local rmem=''
+    local fastopen=''
+
+    SYSCTL_WRITTEN=0
+    SYSCTL_SKIPPED=''
+
+    mkdir -p "${TCP_CONF%/*}" 2>/dev/null || true
+    {
+        printf '%s\n' \
+            '# Managed by xscript: TCP buffer tuning for high-latency proxy links' \
+            '# 高延迟链路(如 CN->US, RTT 约 200ms)需要更大窗口才能跑满带宽' \
+            '' \
+            '# 缓冲区上限: 默认 208KB -> 16MB' \
+            '# 注意: 若不放开 rmem_max/wmem_max, 下面 tcp_rmem/wmem 的大值不会生效'
+        sysctl_conf_line 'net.core.rmem_max' '16777216'
+        sysctl_conf_line 'net.core.wmem_max' '16777216'
+        printf '\n'
+        sysctl_conf_line 'net.ipv4.tcp_rmem' '4096 131072 16777216'
+        sysctl_conf_line 'net.ipv4.tcp_wmem' '4096 65536 16777216'
+        printf '\n%s\n' '# 突发报文缓冲, 降低瞬时丢包'
+        sysctl_conf_line 'net.core.netdev_max_backlog' '5000'
+        printf '\n%s\n' '# TCP Fast Open: 3 = 客户端 + 服务端 (默认 1 仅客户端)'
+        sysctl_conf_line 'net.ipv4.tcp_fastopen' '3'
+        printf '\n%s\n' '# 空闲后不重置拥塞窗口, 保持长连接速率'
+        sysctl_conf_line 'net.ipv4.tcp_slow_start_after_idle' '0'
+        printf '\n%s\n' '# MTU 探测, 应对路径 MTU 不一致导致的卡顿'
+        sysctl_conf_line 'net.ipv4.tcp_mtu_probing' '1'
+    } >"${tmp}" 2>/dev/null || {
+        rm -f "${tmp}"
+        echo 'tcp buffers: failed to write config, skipped' >&2
+        return 1
+    }
+
+    if [[ "${SYSCTL_WRITTEN}" -eq 0 ]]; then
+        rm -f "${tmp}" "${TCP_CONF}"
+        echo 'tcp buffers: no supported sysctl keys on this kernel, skipped' >&2
+        return 0
+    fi
+
+    if ! mv -f "${tmp}" "${TCP_CONF}" 2>/dev/null; then
+        rm -f "${tmp}"
+        echo 'tcp buffers: failed to write config, skipped' >&2
+        return 1
+    fi
+
     while IFS='=' read -r key value; do
         key="$(printf '%s' "${key}" | tr -d '[:space:]')"
         value="$(printf '%s' "${value}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
@@ -124,13 +168,20 @@ EOF
         sysctl_set "${key}" "${value}" || true
     done <"${TCP_CONF}"
 
+    if [[ -n "${SYSCTL_SKIPPED}" ]]; then
+        printf 'tcp buffers: skipped unsupported sysctl: %s\n' "${SYSCTL_SKIPPED}" >&2
+    fi
+    rmem="$(cat /proc/sys/net/core/rmem_max 2>/dev/null)"
+    fastopen="$(cat /proc/sys/net/ipv4/tcp_fastopen 2>/dev/null)"
     printf 'tcp buffers tuned (rmem_max=%s, tcp_fastopen=%s)\n' \
-        "$(cat /proc/sys/net/core/rmem_max 2>/dev/null)" \
-        "$(cat /proc/sys/net/ipv4/tcp_fastopen 2>/dev/null)"
+        "${rmem:-unavailable}" "${fastopen:-unavailable}"
 }
 
 function enable() {
     local cc=''
+    local tmp="${BBR_CONF}.tmp.$$"
+    local key=''
+    local value=''
 
     if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
         echo 'bbr: root privileges required' >&2
@@ -145,15 +196,42 @@ function enable() {
         return 0
     fi
 
-    cat >"${BBR_CONF}" <<'EOF' || return 1
-# Managed by xscript: TCP BBR congestion control
-net.core.default_qdisc = fq
-net.ipv4.tcp_congestion_control = bbr
-EOF
+    SYSCTL_WRITTEN=0
+    SYSCTL_SKIPPED=''
+    mkdir -p "${BBR_CONF%/*}" 2>/dev/null || true
+    {
+        printf '%s\n' '# Managed by xscript: TCP BBR congestion control'
+        sysctl_conf_line 'net.core.default_qdisc' 'fq'
+        sysctl_conf_line 'net.ipv4.tcp_congestion_control' 'bbr'
+    } >"${tmp}" 2>/dev/null || {
+        rm -f "${tmp}"
+        echo 'bbr: failed to write config' >&2
+        return 1
+    }
+
+    if [[ "${SYSCTL_WRITTEN}" -eq 0 ]]; then
+        rm -f "${tmp}" "${BBR_CONF}"
+        echo 'bbr: no supported sysctl keys on this kernel' >&2
+        return 0
+    fi
+
+    if ! mv -f "${tmp}" "${BBR_CONF}" 2>/dev/null; then
+        rm -f "${tmp}"
+        echo 'bbr: failed to write config' >&2
+        return 1
+    fi
 
     # 先设队列再设拥塞控制，顺序与大多数发行版推荐做法一致
-    sysctl_set 'net.core.default_qdisc' 'fq' || true
-    sysctl_set 'net.ipv4.tcp_congestion_control' 'bbr' || true
+    while IFS='=' read -r key value; do
+        key="$(printf '%s' "${key}" | tr -d '[:space:]')"
+        value="$(printf '%s' "${value}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+        [[ -z "${key}" || "${key}" == \#* ]] && continue
+        sysctl_set "${key}" "${value}" || true
+    done <"${BBR_CONF}"
+
+    if [[ -n "${SYSCTL_SKIPPED}" ]]; then
+        printf 'bbr: skipped unsupported sysctl: %s\n' "${SYSCTL_SKIPPED}" >&2
+    fi
 
     cc="$(current_cc)"
     if [[ "${cc}" != 'bbr' ]]; then

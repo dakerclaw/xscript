@@ -554,17 +554,40 @@ function install_xray() {
 # =============================================================================
 # BBR
 # =============================================================================
+function sysctl_path() {
+    printf '/proc/sys/%s' "$(printf '%s' "$1" | tr '.' '/')"
+}
+
+function sysctl_exists() {
+    [[ -e "$(sysctl_path "$1")" ]]
+}
+
 function sysctl_set() {
     local key="$1"
     local value="$2"
     local path=''
 
+    path="$(sysctl_path "${key}")"
+    [[ -e "${path}" ]] || return 1
+
     if cmd_exists 'sysctl'; then
         sysctl -q -w "${key}=${value}" >/dev/null 2>&1 && return 0
     fi
 
-    path="/proc/sys/$(printf '%s' "${key}" | tr '.' '/')"
-    printf '%s' "${value}" >"${path}" 2>/dev/null
+    { printf '%s' "${value}" >"${path}"; } 2>/dev/null
+}
+
+# 仅将当前内核提供的 sysctl 键写入配置，缺失的键记录到 SYSCTL_SKIPPED。
+function sysctl_conf_line() {
+    local key="$1"
+    local value="$2"
+
+    if sysctl_exists "${key}"; then
+        printf '%s = %s\n' "${key}" "${value}"
+        SYSCTL_WRITTEN=$((SYSCTL_WRITTEN + 1))
+    else
+        SYSCTL_SKIPPED="${SYSCTL_SKIPPED:+${SYSCTL_SKIPPED} }${key}"
+    fi
 }
 
 # 写入并应用 TCP 缓冲区调优参数。
@@ -574,35 +597,49 @@ function sysctl_set() {
 # 与 BBR 解耦：即使内核不支持 BBR，缓冲区调优依然有效。
 function tune_buffers() {
     local conf='/etc/sysctl.d/99-xscript-tcp.conf'
+    local tmp="${conf}.tmp.$$"
     local key=''
     local value=''
+    local rmem=''
 
-    cat >"${conf}" <<'EOF'
-# Managed by xscript: TCP buffer tuning for high-latency proxy links
-# 高延迟链路(如 CN->US, RTT 约 200ms)需要更大窗口才能跑满带宽
+    SYSCTL_WRITTEN=0
+    SYSCTL_SKIPPED=''
 
-# 缓冲区上限: 默认 208KB -> 16MB
-# 注意: 若不放开 rmem_max/wmem_max, tcp_rmem/wmem 的大值不会生效
-net.core.rmem_max = 16777216
-net.core.wmem_max = 16777216
+    mkdir -p "${conf%/*}" 2>/dev/null || true
+    {
+        printf '%s\n' \
+            '# Managed by xscript: TCP buffer tuning for high-latency proxy links' \
+            '# 高延迟链路(如 CN->US, RTT 约 200ms)需要更大窗口才能跑满带宽' \
+            '' \
+            '# 缓冲区上限: 默认 208KB -> 16MB' \
+            '# 注意: 若不放开 rmem_max/wmem_max, tcp_rmem/wmem 的大值不会生效'
+        sysctl_conf_line 'net.core.rmem_max' '16777216'
+        sysctl_conf_line 'net.core.wmem_max' '16777216'
+        printf '\n'
+        sysctl_conf_line 'net.ipv4.tcp_rmem' '4096 131072 16777216'
+        sysctl_conf_line 'net.ipv4.tcp_wmem' '4096 65536 16777216'
+        printf '\n%s\n' '# 突发报文缓冲'
+        sysctl_conf_line 'net.core.netdev_max_backlog' '5000'
+        printf '\n%s\n' '# TCP Fast Open: 3 = 客户端 + 服务端'
+        sysctl_conf_line 'net.ipv4.tcp_fastopen' '3'
+        printf '\n%s\n' '# 空闲后不重置拥塞窗口'
+        sysctl_conf_line 'net.ipv4.tcp_slow_start_after_idle' '0'
+        printf '\n%s\n' '# MTU 探测'
+        sysctl_conf_line 'net.ipv4.tcp_mtu_probing' '1'
+    } >"${tmp}" 2>/dev/null || {
+        rm -f "${tmp}"
+        warn 'TCP 缓冲区配置写入失败，已跳过'
+        return 0
+    }
 
-net.ipv4.tcp_rmem = 4096 131072 16777216
-net.ipv4.tcp_wmem = 4096 65536 16777216
+    if [[ "${SYSCTL_WRITTEN}" -eq 0 ]]; then
+        rm -f "${tmp}" "${conf}"
+        warn '当前内核未提供可调优的 TCP sysctl 参数，已跳过'
+        return 0
+    fi
 
-# 突发报文缓冲
-net.core.netdev_max_backlog = 5000
-
-# TCP Fast Open: 3 = 客户端 + 服务端
-net.ipv4.tcp_fastopen = 3
-
-# 空闲后不重置拥塞窗口
-net.ipv4.tcp_slow_start_after_idle = 0
-
-# MTU 探测
-net.ipv4.tcp_mtu_probing = 1
-EOF
-
-    if [[ ! -f "${conf}" ]]; then
+    if ! mv -f "${tmp}" "${conf}" 2>/dev/null; then
+        rm -f "${tmp}"
         warn 'TCP 缓冲区配置写入失败，已跳过'
         return 0
     fi
@@ -614,13 +651,20 @@ EOF
         sysctl_set "${key}" "${value}" || true
     done <"${conf}"
 
-    ok "TCP 缓冲区已调优（rmem_max=$(cat /proc/sys/net/core/rmem_max 2>/dev/null)）"
+    if [[ -n "${SYSCTL_SKIPPED}" ]]; then
+        warn "当前内核不支持以下 sysctl 参数，已跳过: ${SYSCTL_SKIPPED}"
+    fi
+    rmem="$(cat /proc/sys/net/core/rmem_max 2>/dev/null)"
+    ok "TCP 缓冲区已调优（rmem_max=${rmem:-不可用}）"
 }
 
 function enable_bbr() {
     local conf='/etc/sysctl.d/99-xscript-bbr.conf'
+    local tmp="${conf}.tmp.$$"
     local available='/proc/sys/net/ipv4/tcp_available_congestion_control'
     local current=''
+    local key=''
+    local value=''
 
     # 缓冲区调优与 BBR 无关，先应用；内核不支持 BBR 时这一步仍然有效
     tune_buffers
@@ -634,20 +678,43 @@ function enable_bbr() {
         return 0
     fi
 
-    cat >"${conf}" <<'EOF'
-# Managed by xscript: TCP BBR congestion control
-net.core.default_qdisc = fq
-net.ipv4.tcp_congestion_control = bbr
-EOF
-    if [[ ! -f "${conf}" ]]; then
+    SYSCTL_WRITTEN=0
+    SYSCTL_SKIPPED=''
+    mkdir -p "${conf%/*}" 2>/dev/null || true
+    {
+        printf '%s\n' '# Managed by xscript: TCP BBR congestion control'
+        sysctl_conf_line 'net.core.default_qdisc' 'fq'
+        sysctl_conf_line 'net.ipv4.tcp_congestion_control' 'bbr'
+    } >"${tmp}" 2>/dev/null || {
+        rm -f "${tmp}"
+        warn 'BBR 持久化配置写入失败，已跳过'
+        return 0
+    }
+
+    if [[ "${SYSCTL_WRITTEN}" -eq 0 ]]; then
+        rm -f "${tmp}" "${conf}"
+        warn '当前内核未提供可用的 BBR sysctl 参数，已跳过'
+        return 0
+    fi
+
+    if ! mv -f "${tmp}" "${conf}" 2>/dev/null; then
+        rm -f "${tmp}"
         warn 'BBR 持久化配置写入失败，已跳过'
         return 0
     fi
 
-    sysctl_set 'net.core.default_qdisc' 'fq' || true
-    sysctl_set 'net.ipv4.tcp_congestion_control' 'bbr' || true
+    while IFS='=' read -r key value; do
+        key="$(printf '%s' "${key}" | tr -d '[:space:]')"
+        value="$(printf '%s' "${value}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+        [[ -z "${key}" || "${key}" == \#* ]] && continue
+        sysctl_set "${key}" "${value}" || true
+    done <"${conf}"
 
-    current="$(tr -d '[:space:]' </proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null)"
+    if [[ -n "${SYSCTL_SKIPPED}" ]]; then
+        warn "当前内核不支持以下 sysctl 参数，已跳过: ${SYSCTL_SKIPPED}"
+    fi
+
+    current="$({ tr -d '[:space:]' </proc/sys/net/ipv4/tcp_congestion_control; } 2>/dev/null)"
     if [[ "${current}" == 'bbr' ]]; then
         ok 'TCP BBR 已开启'
     else
