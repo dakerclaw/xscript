@@ -1160,13 +1160,20 @@ function handler_xray_config() {
                  else . end)
            else . end)
         # ---------- 防回环: 私有/保留网段 + 本机地址 ----------
+        # 允许经代理登录本机 VPS 的 SSH (TCP 22)，其余本机端口仍拦截。
+        # self-ssh 排在 private-ip 之前, 保证本机私网地址上的 22 端口也不会被拦截。
         | .routing.domainStrategy = "IPOnDemand"
         | .routing.rules = (
             (.routing.rules // [])
-            | map(select(((.ruleTag // "") != "private-ip") and ((.ruleTag // "") != "self-ip")))
+            | map(select(((.ruleTag // "") != "private-ip")
+                and ((.ruleTag // "") != "self-ssh")
+                and ((.ruleTag // "") != "self-ip")))
             | . as $r
             | (
-                [{ruleTag: "private-ip", ip: $privateIps, outboundTag: "block"}]
+                (if ($selfIps | length) > 0 then
+                     [{ruleTag: "self-ssh", network: "tcp", port: "22", ip: $selfIps, outboundTag: "direct"}]
+                 else [] end)
+                + [{ruleTag: "private-ip", ip: $privateIps, outboundTag: "block"}]
                 + (if ($selfIps | length) > 0 then
                        [{ruleTag: "self-ip", ip: $selfIps, outboundTag: "block"}]
                    else [] end)

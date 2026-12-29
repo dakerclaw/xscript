@@ -952,10 +952,22 @@ $(render_inbound 'vless-reality-vision-ipv6' '::' "${PORT6}" "${short_json}")"
         inbounds="$(render_inbound 'vless-reality-vision' '0.0.0.0' "${PORT}" "${short_json}")"
     fi
 
-    # 阻止出站访问私有/回环网段及本机地址, 杜绝代理流量绕回 Xray 自身
+    # 阻止出站访问私有/回环网段及本机地址, 杜绝代理流量绕回 Xray 自身；
+    # 但允许经代理登录本机 VPS 的 SSH (TCP 22)，不能把 22 端口一并封禁。
+    # self-ssh 必须排在 private-ip 之前, 否则本机私网地址上的 22 端口会被拦截。
     private_json="$(printf '%s\n' "${BLOCK_PRIVATE_CIDRS[@]}" | json_array_from_lines)"
     self_json="$(collect_self_ips | json_array_from_lines)"
-    routing_rules="      {
+    if [[ -n "${self_json}" && "${self_json}" != '[]' ]]; then
+        routing_rules="      {
+        \"ruleTag\": \"self-ssh\",
+        \"network\": \"tcp\",
+        \"port\": \"22\",
+        \"ip\": ${self_json},
+        \"outboundTag\": \"direct\"
+      },
+"
+    fi
+    routing_rules+="      {
         \"ruleTag\": \"private-ip\",
         \"ip\": ${private_json},
         \"outboundTag\": \"block\"
