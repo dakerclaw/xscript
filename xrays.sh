@@ -920,6 +920,7 @@ function write_config() {
     local private_json=''
     local self_json=''
     local routing_rules=''
+    local direct_settings='{}'
 
     if [[ -z "${PUBLIC_HOST4}" ]]; then
         PUBLIC_HOST4="$(get_public_host)"
@@ -966,6 +967,18 @@ $(render_inbound 'vless-reality-vision-ipv6' '::' "${PORT6}" "${short_json}")"
         \"outboundTag\": \"direct\"
       },
 "
+        # Xray 26.12+ freedom 默认拦截私有地址, 需显式放行本机地址的 22 端口,
+        # 否则本机私网地址上的 SSH 会被 freedom 默认防火墙拦截。
+        direct_settings="{
+        \"firewall\": [
+          {
+            \"action\": \"allow\",
+            \"network\": \"tcp\",
+            \"port\": \"22\",
+            \"ip\": ${self_json}
+          }
+        ]
+      }"
     fi
     routing_rules+="      {
         \"ruleTag\": \"private-ip\",
@@ -999,7 +1012,7 @@ ${inbounds}
     {
       "protocol": "freedom",
       "tag": "direct",
-      "settings": {},
+      "settings": ${direct_settings},
       "streamSettings": {
         "sockopt": {
           "domainStrategy": "UseIPv4v6",

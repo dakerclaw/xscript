@@ -1186,6 +1186,15 @@ function handler_xray_config() {
             ((.outbounds // []) | map(select((.tag // "") != "block")))
             + [{tag: "block", protocol: "freedom", settings: {firewall: [{action: "block", delay: 0, logLevel: "none"}]}}]
           )
+        # Xray 26.12+ freedom 默认拦截私有地址, 显式放行本机地址的 22 端口,
+        # 否则通过代理登录本机私网地址上的 SSH 会被 freedom 默认防火墙拦截。
+        | (if ($selfIps | length) > 0 then
+              .outbounds |= map(
+                  if (.tag // "") == "direct" then
+                      .settings = ((.settings // {})
+                          + {firewall: [{action: "allow", network: "tcp", port: "22", ip: $selfIps}]})
+                  else . end)
+           else . end)
         ' "${template}")" || _error "failed to render xray config"
 
     # 保留手工设置的 unix socket 监听 (模板无法体现):
